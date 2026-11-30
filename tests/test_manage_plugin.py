@@ -15,7 +15,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "manage-plugin.py"
 KEY = "newapi_fc_gateway"
-VERSION = "2.1.0"
+VERSION = "2.1.1"
 
 
 def uploaded(active=True):

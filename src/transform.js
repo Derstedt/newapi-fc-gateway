@@ -27,12 +27,16 @@ export function prepareBody(body, config = {}) {
     || (body.modalities || []).some(value => value !== 'text')
     || tools.some(tool => tool.function?.name === FINAL_NAME);
   if (bypass) return { body, active: false };
+  // Include the final tool in existing cached prefixes without moving or adding breakpoints.
+  const cacheIndex = tools.findIndex(tool => tool.cache_control?.type === 'ephemeral');
+  const injectedTools = [...tools];
+  injectedTools.splice(cacheIndex < 0 ? tools.length : cacheIndex, 0, FINAL_TOOL);
   return {
     active: true,
     body: {
       ...body,
       messages: [{ role: 'system', content: INSTRUCTION }, ...body.messages],
-      tools: [...tools, FINAL_TOOL],
+      tools: injectedTools,
       tool_choice: tools.length ? (body.tool_choice === 'required' ? 'required' : config.with_tools || 'required')
         : { type: 'function', function: { name: FINAL_NAME } },
     },

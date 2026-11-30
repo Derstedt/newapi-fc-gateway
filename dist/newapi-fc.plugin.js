@@ -169,12 +169,16 @@ function prepareBody(body, config = {}) {
     || (body.modalities || []).some(value => value !== 'text')
     || tools.some(tool => tool.function?.name === FINAL_NAME);
   if (bypass) return { body, active: false };
+  // Include the final tool in existing cached prefixes without moving or adding breakpoints.
+  const cacheIndex = tools.findIndex(tool => tool.cache_control?.type === 'ephemeral');
+  const injectedTools = [...tools];
+  injectedTools.splice(cacheIndex < 0 ? tools.length : cacheIndex, 0, FINAL_TOOL);
   return {
     active: true,
     body: {
       ...body,
       messages: [{ role: 'system', content: INSTRUCTION }, ...body.messages],
-      tools: [...tools, FINAL_TOOL],
+      tools: injectedTools,
       tool_choice: tools.length ? (body.tool_choice === 'required' ? 'required' : config.with_tools || 'required')
         : { type: 'function', function: { name: FINAL_NAME } },
     },
@@ -320,7 +324,7 @@ export const meta = {
   apiVersion: 1,
   key: 'newapi_fc_gateway',
   name: { en: 'New API FC', zh: 'New API FC 回环' },
-  version: '2.1.0',
+  version: '2.1.1',
   author: { name: 'New API FC Gateway contributors' },
   description: { en: 'Selected model aliases with tool-based final answers', zh: '为所选原模型生成别名，通过工具生成并还原正文' },
   baseUrl: 'http://127.0.0.1:3000',

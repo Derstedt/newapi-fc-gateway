@@ -4,7 +4,7 @@
 
 | 项目 | 本版设置 |
 | --- | --- |
-| 插件 Key / 版本 | `newapi_fc_gateway` / `2.1.0` |
+| 插件 Key / 版本 | `newapi_fc_gateway` / `2.1.1` |
 | 宿主接口 | Provider Plugin API v1，按官方 `v1.0.0-rc.51` 核对 |
 | 直接上传的文件 | `dist/newapi-fc.plugin.js` |
 | 渠道类型 | Task Plugin / 插件，类型 **61** |
@@ -19,7 +19,7 @@
 解压源码包，进入项目目录：
 
 ```bash
-unzip newapi-fc-gateway-v2.1.0.zip
+unzip newapi-fc-gateway-v2.1.1.zip
 cd newapi-fc-gateway
 ```
 
@@ -54,9 +54,9 @@ unset NEW_API_ADMIN_TOKEN
 | --- | --- | --- |
 | `install` | `POST /api/plugin/task` | `{"source":"完整JS源码","enabled":true}` |
 | `update` | `PUT /api/plugin/task` | 同上 |
-| 上传后待激活 | `POST /api/plugin/task/newapi_fc_gateway/activate` | 上传结果中的 `{"version":"2.1.0"}` |
+| 上传后待激活 | `POST /api/plugin/task/newapi_fc_gateway/activate` | 上传结果中的 `{"version":"2.1.1"}` |
 | 显式启用总开关 | `PUT /api/option/` | `{"key":"TaskPluginEnabled","value":"true"}` |
-| 删除指定版本 | `DELETE /api/plugin/task/newapi_fc_gateway/versions/2.1.0` | 无 |
+| 删除指定版本 | `DELETE /api/plugin/task/newapi_fc_gateway/versions/2.1.1` | 无 |
 
 当前管理接口使用 Bearer 管理令牌，不需要额外的 `New-Api-User` 请求头。上传、激活和总开关是依次执行的操作；若后续操作失败，已上传的插件版本仍保留，可在后台继续处理。
 
@@ -158,6 +158,10 @@ unset NEW_API_TOKEN
 
 本插件提供 Chat Completions 的 FC 转换；其他协议继续使用原渠道与原模型名。具体模型的输出质量和工具参数流式表现，需要在实际供应商渠道中比较。
 
+### 提示词缓存
+
+插件保留宿主支持的 OpenAI 缓存参数及响应中的缓存用量。原生回环到 Claude 渠道时，在实际原供应商渠道的“请求与响应 → 参数覆盖”中使用 [缓存兼容说明](CACHE.md) 的条件规则：仅匹配转换后带 `__tfa_final_answer` 的请求，再加入自动缓存设置，并保留已有顶层配置。该规则适用于支持自动缓存字段的 Anthropic Messages 接口。
+
 ## 5. 更新、停用与迁移
 
 ### 更新 New API
@@ -190,7 +194,7 @@ unset NEW_API_ADMIN_TOKEN
 先停用或解除相关渠道绑定，再删除指定版本：
 
 ```bash
-python3 scripts/manage-plugin.py remove --version 2.1.0
+python3 scripts/manage-plugin.py remove --version 2.1.1
 ```
 
 运行时仍需设置前述管理地址与 Root 管理令牌。脚本只删除指定版本；宿主在删除当前版本后可能激活另一个已保存版本，完整卸载可在后台删除其余版本。

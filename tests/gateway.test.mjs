@@ -84,6 +84,68 @@ test('an FC alias resolves to the existing model and restores the final answer',
   assert.ok(env.calls.every(c => c.headers.authorization === 'Bearer client-key'));
 });
 
+test('FC HTTP requests preserve cache options, content markers, headers and JSON cache usage', async t => {
+  const usage = { prompt_tokens: 2048, completion_tokens: 20, total_tokens: 2068, prompt_tokens_details: { cached_tokens: 1536 }, cache_creation_input_tokens: 128, cache_read_input_tokens: 1536 };
+  const env = await setup(t, (req, res) => {
+    res.setHeader('X-Cache', 'HIT');
+    json(res, req.url === '/v1/models' ? models(['alpha']) : { ...finalResponse('cached answer'), usage });
+  });
+  const body = {
+    ...chat('alpha-fc'), prompt_cache_key: 'tenant:session', prompt_cache_options: { mode: 'explicit', ttl: '30m' },
+    prompt_cache_retention: '24h', cache_salt: 'tenant', cache_control: { type: 'ephemeral' },
+    messages: [{ role: 'system', content: [{ type: 'text', text: 'stable context', cache_control: { type: 'ephemeral', ttl: '1h' }, prompt_cache_breakpoint: { mode: 'explicit' } }] }, ...chat('alpha-fc').messages],
+  };
+  const response = await post(env.url, body, { headers: {
+    Authorization: 'Bearer cache-client', 'Content-Type': 'application/json',
+    'Anthropic-Beta': 'extended-cache-ttl-2025-04-11', 'Cache-Control': 'no-cache',
+  } });
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('x-cache'), 'HIT');
+  const result = await response.json();
+  assert.equal(result.choices[0].message.content, 'cached answer');
+  assert.deepEqual(result.usage, usage);
+  const request = env.calls.find(call => call.url === '/v1/chat/completions');
+  const sent = JSON.parse(request.body);
+  for (const key of ['prompt_cache_key', 'prompt_cache_options', 'prompt_cache_retention', 'cache_salt', 'cache_control']) assert.deepEqual(sent[key], body[key]);
+  assert.deepEqual(sent.messages.slice(1), body.messages);
+  assert.equal(request.headers.authorization, 'Bearer cache-client');
+  assert.equal(request.headers['anthropic-beta'], 'extended-cache-ttl-2025-04-11');
+  assert.equal(request.headers['cache-control'], 'no-cache');
+});
+
+test('FC HTTP tool cache prefixes include the final tool without moving caller markers', async t => {
+  const env = await setup(t, (req, res) => json(res, req.url === '/v1/models' ? models(['alpha']) : finalResponse()));
+  const tool = name => ({ type: 'function', function: { name, parameters: { type: 'object', properties: {} } } });
+  const tools = [tool('stable'), { ...tool('hour'), cache_control: { type: 'ephemeral', ttl: '1h' } }, { ...tool('minute'), cache_control: { type: 'ephemeral', ttl: '5m' } }, tool('dynamic')];
+  const response = await post(env.url, { ...chat('alpha-fc'), tools });
+  assert.equal(response.status, 200);
+  await response.json();
+  const sent = JSON.parse(env.calls.find(call => call.url === '/v1/chat/completions').body);
+  assert.deepEqual(sent.tools.map(tool => tool.function.name), ['stable', '__tfa_final_answer', 'hour', 'minute', 'dynamic']);
+  assert.deepEqual(sent.tools.filter(tool => tool.function.name !== '__tfa_final_answer'), tools);
+  assert.equal(sent.tools.filter(tool => tool.cache_control).length, 2);
+  assert.equal(sent.tools[1].cache_control, undefined);
+});
+
+test('FC HTTP streams preserve cached token usage alongside restored final text', async t => {
+  const usage = { prompt_tokens: 4096, completion_tokens: 25, total_tokens: 4121, prompt_tokens_details: { cached_tokens: 3072 }, cache_creation_input_tokens: 256, cache_read_input_tokens: 3072, cache_creation: { ephemeral_5m_input_tokens: 128, ephemeral_1h_input_tokens: 128 } };
+  const env = await setup(t, (req, res) => {
+    if (req.url === '/v1/models') return json(res, models(['alpha']));
+    const chunk = { model: 'alpha', choices: [{ index: 0, delta: { tool_calls: [{ index: 0, function: { name: '__tfa_final_answer', arguments: '{"content":"cached stream"}' } }] }, finish_reason: 'tool_calls' }] };
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    res.end(`data: ${JSON.stringify(chunk)}\n\ndata: ${JSON.stringify({ model: 'alpha', choices: [], usage })}\n\ndata: [DONE]\n\n`);
+  });
+  const response = await post(env.url, { ...chat('alpha-fc'), stream: true, stream_options: { include_usage: true } });
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('cache-control'), 'no-cache');
+  const data = (await response.text()).split('\n').filter(line => line.startsWith('data: ')).map(line => line.slice(6));
+  assert.equal(data.filter(item => item === '[DONE]').length, 1);
+  const chunks = data.filter(item => item !== '[DONE]').map(item => JSON.parse(item));
+  assert.equal(chunks[0].choices[0].delta.content, 'cached stream');
+  assert.equal(chunks[0].choices[0].finish_reason, 'stop');
+  assert.deepEqual(chunks.find(chunk => chunk.usage).usage, usage);
+});
+
 test('FC alias honors explicit tool disable and preserves native content', async t => {
   const env = await setup(t, (req, res) => json(res, req.url === '/v1/models' ? models(['alpha']) : { model: 'alpha', choices: [{ message: { content: 'native' }, finish_reason: 'stop' }] }));
   const response = await post(env.url, { ...chat('alpha-fc'), tool_choice: 'none' });

@@ -46,7 +46,7 @@ def main():
                         help="Root management access token; defaults to NEW_API_ADMIN_TOKEN")
     parser.add_argument("--source", type=Path, default=DEFAULT_SOURCE,
                         help="Plugin source for install/update (default: dist/newapi-fc.plugin.js)")
-    parser.add_argument("--version", help="Exact stored version to remove, e.g. 2.1.0")
+    parser.add_argument("--version", help="Exact stored version to remove, e.g. 2.1.1")
     parser.add_argument("--enable-runtime", action="store_true",
                         help="Also enable New API's global plugin switch after upload")
     args = parser.parse_args()

@@ -1,5 +1,7 @@
 # 原生插件 review 与验证记录
 
+本页记录 v2.1.0 的初版审查；v2.1.1 缓存兼容改动与验证见 [CACHE.md](CACHE.md)。
+
 版本：2.1.0  
 日期：2026-11-27  
 核对宿主：New API v1.0.0-rc.51，Provider Plugin API v1。

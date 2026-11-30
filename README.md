@@ -6,7 +6,7 @@
 
 **无需增加 Docker 容器或监听服务。** 上传 [dist/newapi-fc.plugin.js](dist/newapi-fc.plugin.js)，在 New API 中创建一个 FC 插件渠道，回环调用本实例的原有模型。客户端继续使用原 New API 地址。
 
-版本 **2.1.0**；插件标识 `newapi_fc_gateway`；已按 New API `v1.0.0-rc.51` 的 Provider Plugin API v1 核对接口。
+版本 **2.1.1**；插件标识 `newapi_fc_gateway`；已按 New API `v1.0.0-rc.51` 的 Provider Plugin API v1 核对接口。
 
 ### 快速接入
 
@@ -52,6 +52,12 @@
 没有业务工具时指定正文工具；有业务工具时默认要求选择工具，模型可先调用业务工具，再在后续轮次交付正文。`with_tools: "auto"` 允许模型自行选择，客户端明确的 `tool_choice: "required"` 仍保留。`none`、指定工具、旧版 function 接口、结构化或非文本输出按原约定旁路正文注入，响应中的模型别名仍会还原。
 
 FC 转换用于 `/v1/chat/completions` 的 JSON/SSE，所选原模型及渠道需要支持此接口的 function tools。用量、推理字段、拒绝字段和截断原因保留；插件不自动重试或续写。
+
+## 提示词缓存
+
+v2.1.1 在存在工具级 `cache_control` 断点时，将正文工具放到首个断点之前，保留原工具顺序、断点数量和 TTL；无断点的请求维持原布局。缓存参数、内容块标记和 JSON/SSE 中的缓存用量原样传递。
+
+原生回环使用 New API 的 Claude 协议转换时，部分 Anthropic 标记会被宿主丢弃。在原 Claude 渠道的“参数覆盖”中加入仅匹配 FC 正文工具的条件规则，可在转换后启用自动缓存并保留已有配置；具体规则、更新步骤和验证结果见 **[缓存兼容说明](docs/CACHE.md)**。
 
 ## 回环的请求与记账
 
