@@ -13,6 +13,7 @@ import { meta, convertRequest } from './fc-gateway.plugin.js'
 
 vi.mock('@/lib/lobe-icon', () => ({ getLobeIcon: () => <span /> }))
 const schema = meta.channelConfig as RequestPluginConfigSchema
+const patched = process.env.FC_PANEL_PATCHED === '1'
 const config = { prefix: 'fc/', suffix_enabled: false, fc_enabled: false, transport: 'buffered',
   continuation: 'truncated', max_continuations: 0, sampling_jitter: 0.0015, diagnostics: false }
 function Harness({ onSave }: { onSave: (data: ChannelFormValues) => void }) {
@@ -30,7 +31,7 @@ function Harness({ onSave }: { onSave: (data: ChannelFormValues) => void }) {
 }
 afterEach(cleanup)
 
-test('native submit accepts an edited fractional amplitude and preserves false and zero', async () => {
+test.runIf(patched)('native submit accepts an edited fractional amplitude and preserves false and zero', async () => {
   const user = userEvent.setup()
   const onSave = vi.fn()
   render(<Harness onSave={onSave} />)
@@ -54,7 +55,7 @@ test('host create/update payloads and load defaults retain plugin config in sett
   for (const payload of [created, updated]) {
     expect(JSON.parse(payload.settings!).plugin_config).toEqual(config)
     expect(JSON.parse(payload.setting!).task_plugin_key).toBe(meta.key)
-    const reopened = transformChannelToFormDefaults({ ...payload, id: 42 } as Channel)
+    const reopened = transformChannelToFormDefaults({ ...payload, id: 42, channel_info: { is_multi_key: false, multi_key_mode: 'random' } } as Channel)
     expect(reopened.plugin_config).toEqual(config)
     const model = 'fc/gemini-a'
     const converted = convertRequest({ config: reopened.plugin_config }, { model, stream: true,
@@ -64,4 +65,38 @@ test('host create/update payloads and load defaults retain plugin config in sett
     expect(converted.state.recovery).toBeUndefined()
     expect(converted.state.controls.sampling_jitter).toBe(0.0015)
   }
+})
+
+// This test documents the actual unmodified host limitation rather than hiding it.
+test.runIf(!patched)('unpatched host has a decimal stepMismatch and prevents native submit', async () => {
+  const user = userEvent.setup()
+  const onSave = vi.fn()
+  render(<Harness onSave={onSave} />)
+  const input = screen.getByRole('spinbutton', { name: 'Sampling jitter amplitude' }) as HTMLInputElement
+  await user.clear(input)
+  await user.type(input, '0.0025')
+  expect(input.validity.stepMismatch).toBe(true)
+  expect(input.checkValidity()).toBe(false)
+  await user.click(screen.getByRole('button', { name: 'Save channel' }))
+  expect(onSave).not.toHaveBeenCalled()
+})
+
+test.runIf(patched)('host patch retains integer and range validation', async () => {
+  const user = userEvent.setup()
+  const onSave = vi.fn()
+  render(<Harness onSave={onSave} />)
+  const amplitude = screen.getByRole('spinbutton', { name: 'Sampling jitter amplitude' }) as HTMLInputElement
+  const count = screen.getByRole('spinbutton', { name: 'Additional request limit' }) as HTMLInputElement
+  expect(amplitude.getAttribute('step')).toBe('any')
+  expect(count.getAttribute('step')).toBe('1')
+  await user.clear(amplitude)
+  await user.type(amplitude, '0.06')
+  expect(amplitude.validity.rangeOverflow).toBe(true)
+  await user.clear(amplitude)
+  await user.type(amplitude, '0.0025')
+  await user.clear(count)
+  await user.type(count, '1.5')
+  expect(count.validity.stepMismatch).toBe(true)
+  await user.click(screen.getByRole('button', { name: 'Save channel' }))
+  expect(onSave).not.toHaveBeenCalled()
 })

@@ -36,8 +36,15 @@ jobs:
       - name: Install host test dependencies
         working-directory: host/web
         run: bun install --frozen-lockfile
-      - name: Exercise the actual host form
+      - name: Verify unmodified host controls and known decimal regression
         working-directory: host/web
+        run: bun run test src/features/channels/components/__tests__/fc-gateway-panel.test.tsx src/features/channels/components/__tests__/fc-gateway-submit.test.tsx
+      - name: Apply the explicit host frontend patch
+        run: git -C host apply ../plugin/patches/new-api-decimal-input.patch
+      - name: Verify patched native submit and persistence
+        working-directory: host/web
+        env:
+          FC_PANEL_PATCHED: '1'
         run: bun run test src/features/channels/components/__tests__/fc-gateway-panel.test.tsx src/features/channels/components/__tests__/fc-gateway-submit.test.tsx
       - name: Collect pinned panel sources for review
         if: always()
