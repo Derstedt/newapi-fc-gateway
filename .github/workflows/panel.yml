@@ -31,13 +31,14 @@ jobs:
           cd plugin && npm run build:plugin && cd ..
           target=host/web/src/features/channels/components/__tests__
           cp plugin/tests/panel/channel-panel.test.tsx "$target/fc-gateway-panel.test.tsx"
+          cp plugin/tests/panel/channel-submit.test.tsx "$target/fc-gateway-submit.test.tsx"
           cp plugin/dist/newapi-fc.plugin.js "$target/fc-gateway.plugin.js"
       - name: Install host test dependencies
         working-directory: host/web
         run: bun install --frozen-lockfile
       - name: Exercise the actual host form
         working-directory: host/web
-        run: bun run test src/features/channels/components/__tests__/fc-gateway-panel.test.tsx
+        run: bun run test src/features/channels/components/__tests__/fc-gateway-panel.test.tsx src/features/channels/components/__tests__/fc-gateway-submit.test.tsx
       - name: Collect pinned panel sources for review
         if: always()
         run: |
