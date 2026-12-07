@@ -322,20 +322,68 @@ function finishStream(state) {
 // --- stability.js ---
 // Native-provider controls. Defaults deliberately preserve the FC-only path.
 const stabilityProperties = {
-  enabled: { type: 'boolean', title: { en: 'Enable processing', zh: '处理总开关（关闭后仅映射别名）' }, default: true },
-  fc_enabled: { type: 'boolean', title: { en: 'Final-answer function', zh: 'FC 正文输出' }, default: true },
-  transport: { type: 'string', title: { en: 'Upstream transport', zh: '传输模式：preserve 实时 / buffered 缓冲' }, enum: ['preserve', 'buffered'], default: 'preserve' },
-  continuation: { type: 'string', title: { en: 'Continuation policy', zh: '续写：off / truncated 长度截断 / short 加短回复启发式' }, enum: ['off', 'truncated', 'short'], default: 'off' },
-  max_continuations: { type: 'integer', title: { en: 'Additional request limit', zh: '额外请求上限（含空回重试）' }, minimum: 0, maximum: 8, default: 1 },
-  short_response_chars: { type: 'integer', title: { en: 'Short-response threshold', zh: '短回复阈值（Unicode 字符）' }, minimum: 1, maximum: 10000, default: 300 },
-  retry_empty: { type: 'boolean', title: { en: 'Retry empty text', zh: '重试无正文响应（不重试拒绝/过滤）' }, default: false },
-  overlap_chars: { type: 'integer', title: { en: 'Overlap window', zh: '续写去重窗口（0 关闭，可能误删有意重复）' }, minimum: 0, maximum: 256, default: 0 },
-  nonce: { type: 'string', title: { en: 'Cache experiment nonce', zh: '缓存实验随机标记：off / prefix / last_user' }, enum: ['off', 'prefix', 'last_user'], default: 'off' },
-  system_whitespace: { type: 'boolean', title: { en: 'Plain system whitespace experiment', zh: '纯文本系统消息空格扰动（实验）' }, default: false },
-  sampling_jitter: { type: 'number', title: { en: 'Sampling jitter amplitude', zh: '采样参数扰动幅度（0 关闭）' }, minimum: 0, maximum: 0.05, default: 0 },
-  disable_provider_fallbacks: { type: 'boolean', title: { en: 'Disable provider fallbacks', zh: '设置 provider.allow_fallbacks=false' }, default: false },
-  thought_repair_marker: { type: 'string', title: { en: 'Explicit answer boundary', zh: '思考标签修复的正文分界标记（空串关闭）' }, maxLength: 256, default: '' },
-  diagnostics: { type: 'boolean', title: { en: 'Response diagnostics', zh: '响应附加诊断元数据（不记录正文）' }, default: false },
+  enabled: {
+    type: 'boolean', title: { en: 'Enable processing', zh: '处理总开关' }, default: true,
+    description: { en: 'Off keeps alias mapping only. Other settings are retained but inactive.', zh: '关闭后仅映射模型别名；其余处理设置保留，但不执行。默认开启。' },
+  },
+  fc_enabled: {
+    type: 'boolean', title: { en: 'Final-answer function', zh: 'FC 正文输出' }, default: true,
+    description: { en: 'Use a final-answer function and restore it to text. Business tools remain available.', zh: '通过正文函数生成回答并还原为文本；保留业务工具。关闭可对照普通文本输出，默认开启。' },
+  },
+  transport: {
+    type: 'string', title: { en: 'Upstream transport', zh: '上游传输模式' }, default: 'preserve',
+    enum: ['preserve', 'buffered'],
+    enumTitles: [{ en: 'Preserve real-time streaming', zh: '保留实时流式' }, { en: 'Buffer complete responses', zh: '缓冲完整响应' }],
+    description: { en: 'Recovery and thought repair require buffered mode. Buffered SSE is sent only after generation completes.', zh: '续写、空回重试和标签修复要求缓冲模式。缓冲时等待完整结果，再返回 JSON 或 SSE，不是实时逐字输出。' },
+  },
+  continuation: {
+    type: 'string', title: { en: 'Continuation policy', zh: '自动续写策略' }, default: 'off',
+    enum: ['off', 'truncated', 'short'],
+    enumTitles: [{ en: 'Off', zh: '关闭' }, { en: 'Length truncation only', zh: '仅长度截断' }, { en: 'Truncation and short replies', zh: '长度截断及短回复' }],
+    description: { en: 'Requires buffered mode. Short replies use a heuristic and can be complete answers. Additional calls cost tokens.', zh: '需选择缓冲模式。短回复判断可能误判正常答案；每次续写都是额外调用并产生用量。不恢复拒绝或过滤。' },
+  },
+  retry_empty: {
+    type: 'boolean', title: { en: 'Retry empty text', zh: '空正文重试' }, default: false,
+    description: { en: 'Requires buffered mode. Shares the additional-request limit; refusals and filters are not retried.', zh: '需选择缓冲模式，与续写共用额外请求上限。重试无正文结果，不重试拒绝、过滤或 HTTP 错误。默认关闭。' },
+  },
+  max_continuations: {
+    type: 'integer', title: { en: 'Additional request limit', zh: '额外请求上限' }, minimum: 0, maximum: 8, default: 1, examples: [1],
+    description: { en: 'Shared by continuation and empty retries. Zero disables both; blank uses 1.', zh: '续写和空回重试共用，范围 0–8；0 禁止追加请求，留空恢复默认 1。' },
+  },
+  short_response_chars: {
+    type: 'integer', title: { en: 'Short-response threshold', zh: '短回复字符阈值' }, minimum: 1, maximum: 10000, default: 300, examples: [300], unit: 'character',
+    description: { en: 'Used only by the short-reply policy. Counts Unicode characters; blank uses 300.', zh: '仅“长度截断及短回复”策略使用；按 Unicode 字符计数，留空默认 300。' },
+  },
+  overlap_chars: {
+    type: 'integer', title: { en: 'Overlap window', zh: '续写拼接去重窗口' }, minimum: 0, maximum: 256, default: 0, examples: [0], unit: 'character',
+    description: { en: 'Zero disables deduplication. A nonzero window can remove intentional repetition.', zh: '0 关闭去重，范围 0–256 个 Unicode 字符。非零值可能删除有意重复的内容；留空默认 0。' },
+  },
+  nonce: {
+    type: 'string', title: { en: 'Cache experiment nonce', zh: '缓存实验随机标记' }, default: 'off',
+    enum: ['off', 'prefix', 'last_user'],
+    enumTitles: [{ en: 'Off', zh: '关闭' }, { en: 'At prompt prefix', zh: '提示词前缀' }, { en: 'At last user message', zh: '最后一条用户消息' }],
+    description: { en: 'Experimental, not model identity verification. Prefix placement can invalidate normal prompt caching.', zh: '实验功能，不验证或锁定真实模型。前缀标记可能破坏正常提示词缓存并增加费用；默认关闭。' },
+  },
+  system_whitespace: {
+    type: 'boolean', title: { en: 'System whitespace experiment', zh: '系统文本空格扰动' }, default: false,
+    description: { en: 'Change whitespace in one eligible plain system block, not historical user or assistant text.', zh: '仅扰动一个符合条件的纯文本系统块，不改写历史用户或助手内容。实验功能，默认关闭。' },
+  },
+  sampling_jitter: {
+    type: 'number', title: { en: 'Sampling jitter amplitude', zh: '采样参数扰动幅度' }, minimum: 0, maximum: 0.05, default: 0, examples: [0.002],
+    description: { en: 'Amplitude from 0 to 0.05 (for example 0.002). Zero or blank disables it; exact endpoints stay unchanged. Hosts missing decimal steps need the frontend patch in CHANNEL_PANEL.md.', zh: '范围 0–0.05，例如 0.002；0 或留空关闭。保留 temperature=0、top_p=0 等精确边界值。宿主无法保存小数时需 CHANNEL_PANEL.md 中的前端补丁。' },
+  },
+  disable_provider_fallbacks: {
+    type: 'boolean', title: { en: 'Disable provider fallbacks', zh: '禁用供应商 fallback' }, default: false,
+    description: { en: 'Set provider.allow_fallbacks=false only for upstreams that support it. Does not disable New API channel retries.', zh: '写入 provider.allow_fallbacks=false，仅适用于支持该字段的上游；不控制 New API 自身渠道重试。默认关闭。' },
+  },
+  thought_repair_marker: {
+    type: 'string', title: { en: 'Exact answer boundary marker', zh: '标签修复的正文分界标记' }, maxLength: 256, default: '', examples: ['<answer>'],
+    description: { en: 'Blank disables repair. Buffered mode only; repair at this exact, unique marker, never guess a blank-line boundary.', zh: '留空关闭；需缓冲模式。填写正文中唯一出现的精确分界标记（最多 256 个字符），不按空行猜测边界。' },
+  },
+  diagnostics: {
+    type: 'boolean', title: { en: 'Response diagnostics', zh: '响应诊断元数据' }, default: false,
+    description: { en: 'Add fc_gateway metadata such as mode and attempt count. Does not log prompts, answers or keys.', zh: '在响应中附加 fc_gateway 模式、调用次数等元数据，不记录提示词、正文或密钥。默认关闭。' },
+  },
 };
 
 function stabilityConfig(input = {}) {
@@ -344,7 +392,7 @@ function stabilityConfig(input = {}) {
     const value = input[key] === undefined ? spec.default : input[key];
     const validType = spec.type === 'integer' ? Number.isInteger(value) : typeof value === spec.type;
     if (!validType || (typeof value === 'number' && (!Number.isFinite(value) || value < spec.minimum || value > spec.maximum))
-      || (spec.enum && !spec.enum.includes(value)) || (spec.maxLength && value.length > spec.maxLength)) {
+      || (spec.enum && !spec.enum.includes(value)) || (spec.maxLength && Array.from(value).length > spec.maxLength)) {
       throw new Error(`Invalid ${key}.`);
     }
     config[key] = value;
@@ -570,12 +618,69 @@ function stateFits(state) {
   return true;
 }
 
+// --- channel-config.js ---
+// This is the native channel editor's schema, not a second settings store.
+const channelConfig = {
+  type: 'object',
+  properties: {
+    enabled: stabilityProperties.enabled,
+    publish_aliases: {
+      type: 'boolean', title: { en: 'Publish model aliases', zh: '发布模型别名' }, default: true,
+      description: { en: 'Off publishes no aliases and rejects this channel’s alias requests. Clearing the model list instead restores *.', zh: '关闭后不发布或接受此渠道的别名请求。清空模型列表会恢复 *，需要停用发布时请用此开关。默认开启。' },
+    },
+    models: {
+      type: 'array', title: { en: 'Original model patterns', zh: '原模型选择规则' }, default: ['*'],
+      items: { type: 'string', title: { en: 'Model pattern', zh: '模型规则' } }, examples: [['gemini-*', 'claude-*']],
+      description: { en: 'One exact name or * pattern per line. Blank means all models (*). Refresh and save the channel model list after editing.', zh: '每行一个原模型精确名或 * 通配规则；留空恢复 *（全部）。修改后重新获取并保存渠道模型列表。' },
+    },
+    exclude: {
+      type: 'array', title: { en: 'Excluded model patterns', zh: '排除的原模型规则' }, default: [],
+      items: { type: 'string', title: { en: 'Model pattern', zh: '模型规则' } }, examples: [['*-embedding*']],
+      description: { en: 'One excluded name or * pattern per line. Blank excludes nothing. Refresh the channel model list after editing.', zh: '每行一个要排除的精确名或 * 通配规则；留空不排除。修改后刷新渠道模型列表。' },
+    },
+    prefix: {
+      type: 'string', title: { en: 'Alias prefix', zh: '别名前缀' }, default: '', examples: ['fc/'],
+      description: { en: 'Blank means no prefix. A nonempty prefix is required when the suffix is disabled or empty.', zh: '留空表示无前缀；关闭或设空后缀时必须填写前缀，例如 fc/。修改后刷新渠道模型列表。' },
+    },
+    suffix_enabled: {
+      type: 'boolean', title: { en: 'Use alias suffix', zh: '启用别名后缀' }, default: true,
+      description: { en: 'Off removes the suffix while retaining its saved value. Set a prefix first. Clearing the suffix text instead restores -fc.', zh: '关闭后使用空后缀，原填写值仍保留；请先填写前缀。直接清空后缀输入框会恢复 -fc。默认开启。' },
+    },
+    suffix: {
+      type: 'string', title: { en: 'Alias suffix', zh: '别名后缀' }, default: '-fc', examples: ['-fc'],
+      description: { en: 'Blank restores -fc. Use the suffix switch for prefix-only aliases. Refresh the channel model list after editing.', zh: '留空恢复默认 -fc。仅使用前缀时请关闭“启用别名后缀”；修改后刷新渠道模型列表。' },
+    },
+    ...stabilityProperties,
+    with_tools: {
+      type: 'string', title: { en: 'Choice with business tools', zh: '已有业务工具时的选择策略' }, default: 'required',
+      enum: ['required', 'auto'],
+      enumTitles: [{ en: 'Require a tool choice', zh: '必须选择工具' }, { en: 'Let the model choose', zh: '模型自动选择' }],
+      description: { en: 'Used when FC is active and business tools exist. Explicit client tool constraints still take precedence.', zh: '仅在 FC 生效且存在业务工具时使用；客户端明确的工具约束仍优先。默认必须选择工具。' },
+    },
+  },
+};
+
+function channelSettings(input = {}) {
+  const switches = {};
+  for (const key of ['publish_aliases', 'suffix_enabled']) {
+    const value = input[key] === undefined ? channelConfig.properties[key].default : input[key];
+    if (typeof value !== 'boolean') throw new Error(`${key} must be a boolean.`);
+    switches[key] = value;
+  }
+  return normalizeConfig({
+    models: channelConfig.properties.models.default,
+    ...input,
+    ...(!switches.publish_aliases ? { models: [] } : {}),
+    ...(!switches.suffix_enabled ? { suffix: '' } : {}),
+  });
+}
+
 // --- plugin.js ---
 export const meta = {
   apiVersion: 1,
   key: 'newapi_fc_gateway',
   name: { en: 'New API FC', zh: 'New API FC 回环' },
-  version: '2.2.0',
+  version: '2.2.1',
   author: { name: 'New API FC Gateway contributors' },
   description: { en: 'FC aliases with optional buffered recovery and request experiments', zh: 'FC 别名、可选缓冲续写与独立请求实验开关' },
   baseUrl: 'http://127.0.0.1:3000',
@@ -584,31 +689,11 @@ export const meta = {
     { incoming_path: '/v1/chat/completions', upstream_path: '/v1/chat/completions', converter: 'plugin' },
     { incoming_path: '/v1/models', upstream_path: '/v1/models', converter: 'plugin' },
   ],
-  channelConfig: {
-    type: 'object',
-    properties: {
-      ...stabilityProperties,
-      models: {
-        type: 'array', title: { en: 'Original model patterns', zh: '原模型选择规则' },
-        description: { en: 'Exact names or * patterns; select published aliases in the channel model list', zh: '填写原模型精确名或 * 通配规则，再从渠道模型列表批量选择别名' },
-        items: { type: 'string', title: { en: 'Model pattern', zh: '模型规则' } }, default: ['*'],
-      },
-      exclude: {
-        type: 'array', title: { en: 'Excluded model patterns', zh: '排除的原模型规则' },
-        items: { type: 'string', title: { en: 'Model pattern', zh: '模型规则' } }, default: [],
-      },
-      prefix: { type: 'string', title: { en: 'Alias prefix', zh: '别名前缀' }, default: '' },
-      suffix: { type: 'string', title: { en: 'Alias suffix', zh: '别名后缀' }, default: '-fc' },
-      with_tools: {
-        type: 'string', title: { en: 'Choice with business tools', zh: '已有业务工具时的选择策略' },
-        enum: ['required', 'auto'], default: 'required',
-      },
-    },
-  },
+  channelConfig,
 };
 
 function pluginConfig(ctx) {
-  return normalizeConfig({ models: ['*'], ...ctx.config });
+  return channelSettings(ctx.config);
 }
 
 function conversionError(error) {

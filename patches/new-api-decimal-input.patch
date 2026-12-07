@@ -1,0 +1,18 @@
+--- a/web/src/features/task-plugins/components/request-plugin-config-field.tsx
++++ b/web/src/features/task-plugins/components/request-plugin-config-field.tsx
+@@ -224,6 +224,7 @@
+     <Input
+       id={props.id}
+       type='number'
++      step={field.type === 'integer' ? 1 : 'any'}
+       inputMode='decimal'
+       min={field.minimum}
+       max={field.maximum}
+@@ -392,6 +393,7 @@
+         <InputGroupInput
+           id={props.id}
+           type='number'
++          step={field.type === 'integer' ? 1 : 'any'}
+           inputMode='decimal'
+           min={field.minimum}
+           max={field.maximum}

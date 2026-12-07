@@ -1,5 +1,6 @@
-import { normalizeConfig, candidateForAlias, buildCatalog } from './aliases.js';
-import { stabilityProperties, stabilityConfig, requestExperiments, repairThought, completionSse } from './stability.js';
+import { candidateForAlias, buildCatalog } from './aliases.js';
+import { channelConfig, channelSettings } from './channel-config.js';
+import { stabilityConfig, requestExperiments, repairThought, completionSse } from './stability.js';
 import { recoveryAllowed, createRecovery, recoverCompletion, stateFits } from './recovery.js';
 import { prepareBody, restoreResponse, createStreamState, restoreChunk, finishStream } from './transform.js';
 
@@ -7,7 +8,7 @@ export const meta = {
   apiVersion: 1,
   key: 'newapi_fc_gateway',
   name: { en: 'New API FC', zh: 'New API FC 回环' },
-  version: '2.2.0',
+  version: '2.2.1',
   author: { name: 'New API FC Gateway contributors' },
   description: { en: 'FC aliases with optional buffered recovery and request experiments', zh: 'FC 别名、可选缓冲续写与独立请求实验开关' },
   baseUrl: 'http://127.0.0.1:3000',
@@ -16,31 +17,11 @@ export const meta = {
     { incoming_path: '/v1/chat/completions', upstream_path: '/v1/chat/completions', converter: 'plugin' },
     { incoming_path: '/v1/models', upstream_path: '/v1/models', converter: 'plugin' },
   ],
-  channelConfig: {
-    type: 'object',
-    properties: {
-      ...stabilityProperties,
-      models: {
-        type: 'array', title: { en: 'Original model patterns', zh: '原模型选择规则' },
-        description: { en: 'Exact names or * patterns; select published aliases in the channel model list', zh: '填写原模型精确名或 * 通配规则，再从渠道模型列表批量选择别名' },
-        items: { type: 'string', title: { en: 'Model pattern', zh: '模型规则' } }, default: ['*'],
-      },
-      exclude: {
-        type: 'array', title: { en: 'Excluded model patterns', zh: '排除的原模型规则' },
-        items: { type: 'string', title: { en: 'Model pattern', zh: '模型规则' } }, default: [],
-      },
-      prefix: { type: 'string', title: { en: 'Alias prefix', zh: '别名前缀' }, default: '' },
-      suffix: { type: 'string', title: { en: 'Alias suffix', zh: '别名后缀' }, default: '-fc' },
-      with_tools: {
-        type: 'string', title: { en: 'Choice with business tools', zh: '已有业务工具时的选择策略' },
-        enum: ['required', 'auto'], default: 'required',
-      },
-    },
-  },
+  channelConfig,
 };
 
 function pluginConfig(ctx) {
-  return normalizeConfig({ models: ['*'], ...ctx.config });
+  return channelSettings(ctx.config);
 }
 
 function conversionError(error) {
