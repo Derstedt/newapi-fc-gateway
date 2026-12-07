@@ -6,7 +6,7 @@
 
 **无需增加 Docker 容器或监听服务。** 上传 [dist/newapi-fc.plugin.js](dist/newapi-fc.plugin.js)，在 New API 中创建一个 FC 插件渠道，回环调用本实例的原有模型。客户端继续使用原 New API 地址。
 
-版本 **2.2.1**；插件标识 `newapi_fc_gateway`。沿用 Provider Plugin API v1，新增缓冲续写依赖宿主的 `convertResponse.next` 支持；接口核查与限制见 [稳定性开关说明](docs/STABILITY.md)。
+版本 **2.3.0**；插件标识 `newapi_fc_gateway`。沿用 Provider Plugin API v1，新增缓冲续写依赖宿主的 `convertResponse.next` 支持；接口核查与限制见 [稳定性开关说明](docs/STABILITY.md)。
 
 ### 快速接入
 
@@ -29,7 +29,7 @@
 | `model-a-fc` | `model-a` | FC 插件渠道 → 内部 raw 分组 → 原有渠道 |
 | `fc/model-a` | `model-a` | 自定义前缀配置下的 FC 别名 |
 
-所有配置均由 **渠道新增/编辑 → 插件设置** 中的原生开关、下拉和输入框编辑。2.2.1 共 21 项，含“发布模型别名”和“启用别名后缀”，完整入口、保存语义和兼容说明见 [渠道面板指南](docs/CHANNEL_PANEL.md)。以下 JSON 仅用于说明字段，不是面板操作的必要步骤。
+所有配置均由 **渠道新增/编辑 → 插件设置** 中的原生开关、下拉和输入框编辑。2.3.0 共 31 项，含自定义工具、参数 Schema、引导提示词与原有稳定性设置，完整入口、保存语义和兼容说明见 [渠道面板指南](docs/CHANNEL_PANEL.md)。以下 JSON 仅用于说明字段，不是面板操作的必要步骤。
 
 **宿主兼容提示：** 已验证的 New API 前端存在小数输入 `step` 缺失问题；任意小数扰动幅度的保存需 [两行前端修复](patches/new-api-decimal-input.patch) 或等效上游修复。上传插件不能修复宿主 HTML。其他控件和默认的 0 不受影响。
 
@@ -51,7 +51,9 @@
 
 ## 正文与业务工具
 
-正文工具名为 `__tfa_final_answer`，参数是 `{"content":"完整正文"}`。客户端收到普通 `message.content` 或流式 `delta.content`；正文随参数增量解码，不等待完整回答。真实业务工具仍通过 `tool_calls` 返回，客户端照常执行、追加结果并继续请求相同别名。
+默认正文工具名为 `__tfa_final_answer`，参数是 `{"content":"完整正文"}`。客户端收到普通 `message.content` 或流式 `delta.content`；正文随参数增量解码，不等待完整回答。真实业务工具仍通过 `tool_calls` 返回，客户端照常执行、追加结果并继续请求相同别名。
+
+2.3.0 可在面板直接编辑工具名、用途描述、正文参数名/描述、完整参数 Schema、引导消息及续写提示词。自定义 Schema 可包含额外参数，仅指定的顶层字符串会还原为正文；支持真实流式。填写方法和示例见 **[自定义工具与引导](docs/CUSTOM_TOOL.md)**。
 
 没有业务工具时指定正文工具；有业务工具时默认要求选择工具，模型可先调用业务工具，再在后续轮次交付正文。`with_tools: "auto"` 允许模型自行选择，客户端明确的 `tool_choice: "required"` 仍保留。`none`、指定工具、旧版 function 接口、结构化或非文本输出按原约定旁路正文注入，响应中的模型别名仍会还原。
 
@@ -92,11 +94,14 @@ node --test tests/*.test.mjs
 python3 -m unittest discover -s tests -p test_manage_plugin.py
 ```
 
-插件运行时和核心测试无第三方依赖；面板集成测试在独立检出的固定宿主中使用其 React/Vitest 依赖。`src/plugin.js` 只适配宿主接口，共用 `src/aliases.js`、`src/transform.js`、`src/content-json.js`，`src/stability.js` 和 `src/recovery.js` 分别管理可选实验与缓冲恢复，`src/channel-config.js` 声明原生面板字段并处理渠道别名开关，构建脚本将这些模块合并为可独立上传的 JS。
+插件运行时和核心测试无第三方依赖；面板集成测试在独立检出的固定宿主中使用其 React/Vitest 依赖。`src/plugin.js` 只适配宿主接口，共用 `src/aliases.js`、`src/transform.js`、`src/content-json.js`，`src/stability.js` 和 `src/recovery.js` 分别管理可选实验与缓冲恢复，`src/channel-config.js` 声明原生面板字段并处理渠道别名开关，`src/tool-config.js` 统一编译自定义工具和正文提取约定，构建脚本将这些模块合并为可独立上传的 JS。
 
 测试覆盖独立 JS 沙箱、每事件 JSON 状态传递和真实本地 HTTP 回环模拟。宿主接口按官方文档与源码核查；模拟测试不代表已运行用户的 New API 容器。正文仍由 HTTP/SSE 传输，具体模型的正文质量与断流表现可用原名和 FC 别名对比。
 
-- [2.2.1 渠道面板与保存指南](docs/CHANNEL_PANEL.md)
+- [2.3.0 自定义工具与引导](docs/CUSTOM_TOOL.md)
+- [2.3.0 实施计划与审查](docs/CUSTOM_TOOL_PLAN.md)
+- [2.3.0 实施后 Review](docs/CUSTOM_TOOL_REVIEW.md)
+- [渠道面板与保存指南](docs/CHANNEL_PANEL.md)
 - [2.2.1 面板实施后审查](docs/CHANNEL_PANEL_REVIEW.md)
 - [2.2.0 稳定性开关与源方案比较](docs/STABILITY.md)
 - [2.2.0 实施计划与实施前审查](docs/STABILITY_PLAN.md)

@@ -57,6 +57,8 @@ export function convertRequest(ctx, request) {
       if (!stateFits(state)) throw new Error('Recovery request state exceeds the API v1 1 MiB limit. Disable recovery or reduce the context.');
     } else state.recoverySkipped = 'request_contract';
   }
+  // Streaming hooks do not need to copy unused continuation guidance on every event.
+  if (!state.recovery) delete controls.continuation_prompt;
   return { body, stream: buffered ? false : request.stream, state };
 }
 

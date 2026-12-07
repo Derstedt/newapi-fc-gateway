@@ -53,7 +53,6 @@ function buildCatalog(payload, config) {
 }
 
 // --- content-json.js ---
-const HEADER = ['{', '"content"', ':', '"'];
 const SPACE = /^[ \t\r\n]$/;
 const ESCAPES = { '"': 34, '\\': 92, '/': 47, b: 8, f: 12, n: 10, r: 13, t: 9 };
 
@@ -61,126 +60,289 @@ function invalid(reason) {
   throw new Error('Invalid final-answer JSON: ' + reason);
 }
 
-// Only the fixed key "content" is accepted; its value supports every JSON escape.
-// Keep a high surrogate pending until its matching low surrogate arrives.
-function createContentParser() {
-  return {
-    phase: 'header', token: 0, offset: 0,
-    escaped: false, hexDigits: 0, hexValue: 0, high: null,
-  };
+// Project one top-level string from JSON, without retaining it or skipped metadata.
+// State is serializable at every character, including inside Unicode escapes.
+function createContentParser(contentKey = 'content', allowExtra = false) {
+  return { contentKey, allowExtra, phase: 'start', stack: [], token: null, found: false };
 }
 
-function decodeUnit(state, code) {
+function decodeUnit(token, code) {
   const low = code >= 0xdc00 && code <= 0xdfff;
-  if (state.high !== null) {
+  if (token.high !== null) {
     if (!low) invalid('unpaired high surrogate');
-    const text = String.fromCharCode(state.high, code);
-    state.high = null;
+    const text = String.fromCharCode(token.high, code);
+    token.high = null;
     return text;
   }
   if (low) invalid('unpaired low surrogate');
   if (code >= 0xd800 && code <= 0xdbff) {
-    state.high = code;
+    token.high = code;
     return '';
   }
   return String.fromCharCode(code);
 }
 
+function startString(state, key = false, selected = false) {
+  state.token = { kind: 'string', key, selected, match: 0, escaped: false, hexDigits: 0, hexValue: 0, high: null };
+}
+
+function readString(state, character) {
+  const token = state.token;
+  let text = '';
+  if (token.hexDigits) {
+    if (!/^[0-9a-fA-F]$/.test(character)) invalid('invalid Unicode escape');
+    token.hexValue = token.hexValue * 16 + parseInt(character, 16);
+    if (!--token.hexDigits) text = decodeUnit(token, token.hexValue);
+  } else if (token.escaped) {
+    token.escaped = false;
+    if (character === 'u') {
+      token.hexDigits = 4;
+      token.hexValue = 0;
+    } else {
+      if (!Object.hasOwn(ESCAPES, character)) invalid('invalid escape');
+      text = decodeUnit(token, ESCAPES[character]);
+    }
+  } else if (character === '\\') {
+    token.escaped = true;
+  } else if (character === '"') {
+    if (token.high !== null) invalid('unpaired high surrogate');
+    if (token.key) {
+      const frame = state.stack.at(-1);
+      frame.selected = state.stack.length === 1 && token.match === state.contentKey.length;
+      if (frame.selected && state.found) invalid('duplicate answer parameter');
+      if (state.stack.length === 1 && !frame.selected && !state.allowExtra) invalid('unexpected property');
+      frame.expect = 'colon';
+    }
+    state.token = null;
+  } else {
+    const code = character.charCodeAt(0);
+    if (code < 32) invalid('unescaped control character');
+    text = decodeUnit(token, code);
+  }
+  if (token.key && text && token.match >= 0) {
+    token.match = state.contentKey.startsWith(text, token.match) ? token.match + text.length : -1;
+  }
+  return token.selected ? text : '';
+}
+
+// A number needs only a grammar state, not a potentially very long digit buffer.
+function readNumber(token, character) {
+  const digit = /[0-9]/.test(character);
+  const next = {
+    sign: character === '0' ? 'zero' : /[1-9]/.test(character) ? 'int' : '',
+    zero: character === '.' ? 'dot' : /[eE]/.test(character) ? 'exp' : '',
+    int: digit ? 'int' : character === '.' ? 'dot' : /[eE]/.test(character) ? 'exp' : '',
+    dot: digit ? 'frac' : '',
+    frac: digit ? 'frac' : /[eE]/.test(character) ? 'exp' : '',
+    exp: /[+-]/.test(character) ? 'expsign' : digit ? 'digits' : '',
+    expsign: digit ? 'digits' : '',
+    digits: digit ? 'digits' : '',
+  }[token.number];
+  if (next) {
+    token.number = next;
+    return true;
+  }
+  if (!['zero', 'int', 'frac', 'digits'].includes(token.number)) invalid('incomplete number');
+  return false;
+}
+
+function closeContainer(state) {
+  state.stack.pop();
+  if (!state.stack.length) {
+    if (!state.found) invalid('missing answer parameter');
+    state.phase = 'done';
+  }
+}
+
+function startValue(state, character, frame) {
+  const selected = frame.type === 'object' && frame.selected;
+  if (selected && character !== '"') invalid('answer parameter must be a string');
+  frame.expect = 'comma';
+  if (character === '"') {
+    if (selected) state.found = true;
+    startString(state, false, selected);
+  } else if (character === '{' || character === '[') {
+    if (state.stack.length >= 128) invalid('nesting exceeds 128 levels');
+    state.stack.push({ type: character === '{' ? 'object' : 'array', expect: 'first', selected: false });
+  } else if (character === '-' || /[0-9]/.test(character)) {
+    state.token = { kind: 'number', number: character === '-' ? 'sign' : character === '0' ? 'zero' : 'int' };
+  } else if (['t', 'f', 'n'].includes(character)) {
+    state.token = { kind: 'literal', literal: { t: 'true', f: 'false', n: 'null' }[character], offset: 1 };
+  } else invalid('expected a JSON value');
+}
+
 function readContent(state, fragment) {
+  if (typeof fragment !== 'string') invalid('arguments must be a string');
   let text = '';
   for (let i = 0; i < fragment.length; i++) {
-    const character = fragment[i];
-    if (state.phase === 'header') {
-      if (state.offset === 0 && SPACE.test(character)) continue;
-      const token = HEADER[state.token];
-      if (character !== token[state.offset]) invalid('expected {"content":"..."}');
-      state.offset++;
-      if (state.offset === token.length) {
-        state.offset = 0;
-        state.token++;
-        if (state.token === HEADER.length) state.phase = 'content';
-      }
+    const character = fragment[i], token = state.token;
+    if (token?.kind === 'string') {
+      text += readString(state, character);
       continue;
     }
-    if (state.phase === 'end' || state.phase === 'done') {
-      if (SPACE.test(character)) continue;
-      if (state.phase === 'done' || character !== '}') invalid('unexpected data after content');
-      state.phase = 'done';
+    if (token?.kind === 'literal') {
+      if (character !== token.literal[token.offset++]) invalid('invalid literal');
+      if (token.offset === token.literal.length) state.token = null;
       continue;
     }
-    if (state.hexDigits) {
-      if (!/^[0-9a-fA-F]$/.test(character)) invalid('invalid Unicode escape');
-      state.hexValue = state.hexValue * 16 + parseInt(character, 16);
-      state.hexDigits--;
-      if (!state.hexDigits) text += decodeUnit(state, state.hexValue);
-    } else if (state.escaped) {
-      state.escaped = false;
-      if (character === 'u') {
-        state.hexDigits = 4;
-        state.hexValue = 0;
-      } else {
-        const code = ESCAPES[character];
-        if (code === undefined) invalid('invalid escape');
-        text += decodeUnit(state, code);
-      }
-    } else if (character === '\\') {
-      state.escaped = true;
-    } else if (character === '"') {
-      if (state.high !== null) invalid('unpaired high surrogate');
-      state.phase = 'end';
+    if (token?.kind === 'number') {
+      if (readNumber(token, character)) continue;
+      state.token = null; // Reprocess the number's delimiter below.
+    }
+    if (SPACE.test(character)) continue;
+    if (state.phase === 'done') invalid('unexpected data after object');
+    if (state.phase === 'start') {
+      if (character !== '{') invalid('expected an object');
+      state.phase = 'object';
+      state.stack.push({ type: 'object', expect: 'first', selected: false });
+      continue;
+    }
+    const frame = state.stack.at(-1), object = frame.type === 'object';
+    if (frame.expect === 'comma') {
+      if (character === (object ? '}' : ']')) closeContainer(state);
+      else if (character === ',') frame.expect = object ? 'key' : 'value';
+      else invalid('expected comma or container end');
+    } else if (frame.expect === 'colon') {
+      if (character !== ':') invalid('expected colon');
+      frame.expect = 'value';
+    } else if (frame.expect === 'first' && character === (object ? '}' : ']')) {
+      closeContainer(state);
+    } else if (object && (frame.expect === 'first' || frame.expect === 'key')) {
+      if (character !== '"') invalid('expected property name');
+      startString(state, true);
     } else {
-      const code = character.charCodeAt(0);
-      if (code < 32) invalid('unescaped control character');
-      text += decodeUnit(state, code);
+      startValue(state, character, frame);
     }
   }
   return text;
 }
 
 function finishContent(state) {
-  if (state.phase !== 'done') invalid('incomplete arguments');
+  if (state.phase !== 'done' || state.token || !state.found) invalid('incomplete arguments');
 }
 
-// --- transform.js ---
-const FINAL_NAME = '__tfa_final_answer';
-const INSTRUCTION = `Write your complete user-facing final answer by calling ${FINAL_NAME} once.
-The content argument is the answer itself: preserve the requested depth, language, Markdown, equations and code.
+// --- tool-config.js ---
+const DEFAULT_TOOL_NAME = '__tfa_final_answer';
+const DEFAULT_CONTENT_KEY = 'content';
+const DEFAULT_INSTRUCTION = `Write your complete user-facing final answer by calling {{tool_name}} once.
+The {{content_key}} argument is the answer itself: preserve the requested depth, language, Markdown, equations and code.
 Use the other available tools normally when needed. Finish their work before giving the final answer.
 Do not repeat that answer in ordinary text, and do not wait for a result from this final-answer tool.`;
-const FINAL_TOOL = {
-  type: 'function',
-  function: {
-    name: FINAL_NAME,
-    description: 'Deliver the complete final answer to the user. This is an output channel, not an external action.',
-    parameters: {
-      type: 'object',
-      properties: { content: { type: 'string', description: 'The complete user-facing answer.' } },
-      required: ['content'],
-      additionalProperties: false,
-    },
+const DEFAULT_CONTINUATION = 'Continue the previous answer from its interruption. Output only the continuation, without repeating previous text or adding an introduction. Preserve its language and format.';
+const DEFAULT_OUTPUT = Object.freeze({ name: DEFAULT_TOOL_NAME, contentKey: DEFAULT_CONTENT_KEY, allowExtra: false });
+
+const toolProperties = {
+  fc_tool_name: {
+    type: 'string', title: { en: 'Final-answer tool name', zh: 'FC 正文工具名称' }, default: DEFAULT_TOOL_NAME,
+    minLength: 1, maxLength: 64, pattern: '^[A-Za-z0-9_-]+$', examples: ['deliver_answer'],
+    description: { en: 'Letters, digits, _ or -, up to 64 characters. The tool choice and decoder use this name together. Blank restores the default.', zh: '支持英文字母、数字、下划线和短横线，最长 64 字符。工具选择与响应提取同步使用此名称；留空恢复默认。' },
+  },
+  fc_tool_description: {
+    type: 'string', format: 'textarea', title: { en: 'Final-answer tool description', zh: 'FC 工具用途描述' }, maxLength: 16384,
+    default: 'Deliver the complete final answer to the user. This is an output channel, not an external action.',
+    description: { en: 'Sent as function.description. Describe the desired task, style and output. Replaces the default description; blank restores it.', zh: '上传为 function.description，可描述任务、文风和输出要求；完整替换默认描述，留空恢复默认。' },
+  },
+  fc_content_key: {
+    type: 'string', title: { en: 'Answer parameter name', zh: '正文参数名称' }, default: DEFAULT_CONTENT_KEY,
+    minLength: 1, maxLength: 128, examples: ['text'],
+    description: { en: 'The top-level string argument extracted as the answer. Custom schemas must declare and require this exact key. Not a nested JSON path.', zh: '从工具参数中提取为正文的顶层字符串字段；自定义 Schema 必须声明并必填同名字段。不是嵌套 JSON 路径。' },
+  },
+  fc_content_description: {
+    type: 'string', format: 'textarea', title: { en: 'Answer parameter description', zh: '正文参数描述' }, maxLength: 16384,
+    default: 'The complete user-facing answer.',
+    description: { en: 'Description in the generated single-string schema. A custom parameters schema replaces this field too; edit its description there.', zh: '自动生成单字符串参数 Schema 时使用，可写语言、叙事及格式要求；使用自定义 Schema 时以其中的 description 为准。' },
+  },
+  fc_parameters: {
+    type: 'object', format: 'json', title: { en: 'Custom tool parameters JSON Schema', zh: 'FC 自定义参数 JSON Schema' }, default: {},
+    description: { en: 'Blank or {} generates the default schema. Otherwise replaces function.parameters completely. Require a top-level string answer field; other arguments are not shown. Schema support depends on the provider.', zh: '留空或 {} 自动生成默认结构；否则完整替换 function.parameters。须有必填的顶层字符串正文参数；允许其他参数但不展示它们。高级 Schema 关键字由上游决定是否支持。' },
+  },
+  fc_prompt_enabled: {
+    type: 'boolean', title: { en: 'Inject FC guidance', zh: '注入 FC 引导提示词' }, default: true,
+    description: { en: 'Off keeps the tool declaration and tool choice but injects no guidance message. Saved text is retained. Blank text alone restores the default.', zh: '关闭后保留工具声明和工具选择，但不注入引导消息；已填写文本仍保留。仅清空文本会恢复默认提示词。' },
+  },
+  fc_prompt: {
+    type: 'string', format: 'textarea', title: { en: 'FC guidance prompt', zh: 'FC 引导提示词' }, default: DEFAULT_INSTRUCTION, maxLength: 32768,
+    description: { en: 'Replaces the whole instruction. Only {{tool_name}} and {{content_key}} are substituted; all other text stays literal. No hidden instruction is appended. Blank restores the default.', zh: '完整替换引导内容。仅替换 {{tool_name}} 和 {{content_key}}；其他文本原样保留，不另加隐藏指令。留空恢复默认；不注入请关闭对应开关。' },
+  },
+  fc_prompt_role: {
+    type: 'string', title: { en: 'FC guidance role', zh: 'FC 引导消息角色' }, default: 'system', enum: ['system', 'user'],
+    enumTitles: [{ en: 'System', zh: '系统消息' }, { en: 'User', zh: '用户消息' }],
+    description: { en: 'Role of the separate guidance message. Existing messages keep their roles and content. Default: system.', zh: '独立引导消息的角色；不修改原消息角色或内容。默认 system。' },
+  },
+  fc_prompt_position: {
+    type: 'string', title: { en: 'FC guidance position', zh: 'FC 引导消息位置' }, default: 'prepend', enum: ['prepend', 'append'],
+    enumTitles: [{ en: 'Before all messages', zh: '全部消息之前' }, { en: 'After all messages', zh: '全部消息之后' }],
+    description: { en: 'Default: prepend. Append changes the final turn and can interfere with assistant prefill. Neither mode rewrites existing messages.', zh: '默认放在全部消息之前；放在末尾会改变最后一轮角色，可能影响 assistant 预填充。两种模式均不重写原消息。' },
   },
 };
 
+function toolObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+// Validate only the portable extraction contract, not every vendor's JSON Schema dialect.
+function compileTool(config = {}) {
+  const values = {};
+  for (const [key, spec] of Object.entries(toolProperties)) {
+    const value = config[key] === undefined ? spec.default : config[key];
+    if (typeof value !== spec.type || (spec.type === 'object' && !toolObject(value))
+      || (spec.enum && !spec.enum.includes(value))
+      || (spec.pattern && !new RegExp(spec.pattern).test(value))
+      || (spec.maxLength && Array.from(value).length > spec.maxLength)
+      || (spec.minLength && Array.from(value).length < spec.minLength)) {
+      throw new Error(`Invalid ${key}.`);
+    }
+    values[key] = value;
+  }
+  const name = values.fc_tool_name, contentKey = values.fc_content_key;
+  let parameters = values.fc_parameters;
+  const custom = Object.keys(parameters).length > 0;
+  if (!custom) {
+    parameters = { type: 'object', properties: { [contentKey]: { type: 'string', description: values.fc_content_description } },
+      required: [contentKey], additionalProperties: false };
+  } else if (parameters.type !== 'object' || !toolObject(parameters.properties)
+    || !Object.hasOwn(parameters.properties, contentKey) || parameters.properties[contentKey]?.type !== 'string'
+    || !Array.isArray(parameters.required) || !parameters.required.includes(contentKey)
+    || parameters.required.some(key => typeof key !== 'string' || !Object.hasOwn(parameters.properties, key))) {
+    throw new Error('fc_parameters must declare and require the top-level string answer parameter named by fc_content_key.');
+  }
+  const instruction = values.fc_prompt_enabled ? {
+    role: values.fc_prompt_role,
+    content: values.fc_prompt.replace(/\{\{(tool_name|content_key)\}\}/g,
+      (_, key) => key === 'tool_name' ? name : contentKey),
+  } : null;
+  return {
+    tool: { type: 'function', function: { name, description: values.fc_tool_description, parameters } },
+    instruction, position: values.fc_prompt_position,
+    output: { name, contentKey, allowExtra: custom && (Object.keys(parameters.properties).length > 1 || parameters.additionalProperties !== false) },
+  };
+}
+
+// --- transform.js ---
 function prepareBody(body, config = {}) {
   const tools = body.tools || [];
   const bypass = body.tool_choice === 'none' || typeof body.tool_choice === 'object'
     || body.functions !== undefined || body.function_call !== undefined
     || (body.response_format && body.response_format.type !== 'text')
-    || (body.modalities || []).some(value => value !== 'text')
-    || tools.some(tool => tool.function?.name === FINAL_NAME);
+    || (body.modalities || []).some(value => value !== 'text');
   if (bypass) return { body, active: false };
+  const compiled = compileTool(config);
+  if (tools.some(tool => tool.function?.name === compiled.output.name)) return { body, active: false };
+  const messages = compiled.instruction
+    ? (compiled.position === 'append' ? [...body.messages, compiled.instruction] : [compiled.instruction, ...body.messages])
+    : body.messages;
   // Include the final tool in existing cached prefixes without moving or adding breakpoints.
   const cacheIndex = tools.findIndex(tool => tool.cache_control?.type === 'ephemeral');
   const injectedTools = [...tools];
-  injectedTools.splice(cacheIndex < 0 ? tools.length : cacheIndex, 0, FINAL_TOOL);
+  injectedTools.splice(cacheIndex < 0 ? tools.length : cacheIndex, 0, compiled.tool);
   return {
-    active: true,
+    active: true, output: compiled.output, instruction: compiled.instruction,
     body: {
       ...body,
-      messages: [{ role: 'system', content: INSTRUCTION }, ...body.messages],
+      messages,
       tools: injectedTools,
       tool_choice: tools.length ? (body.tool_choice === 'required' ? 'required' : config.with_tools || 'required')
-        : { type: 'function', function: { name: FINAL_NAME } },
+        : { type: 'function', function: { name: compiled.output.name } },
     },
   };
 }
@@ -193,19 +355,19 @@ function finalReason(reason, hasFinal, realCount) {
   return reason === 'tool_calls' && hasFinal && realCount === 0 ? 'stop' : reason;
 }
 
-function restoreResponse(body) {
+function restoreResponse(body, output = DEFAULT_OUTPUT) {
   for (const choice of body.choices || []) {
     const message = choice.message;
     if (!message?.tool_calls) continue;
     const realCalls = [];
     let content = '', hasFinal = false;
     for (const call of message.tool_calls) {
-      if (call.function?.name !== FINAL_NAME) {
+      if (call.function?.name !== output.name) {
         realCalls.push(call);
         continue;
       }
       hasFinal = true;
-      const parser = createContentParser();
+      const parser = createContentParser(output.contentKey, output.allowExtra);
       content += readContent(parser, call.function.arguments);
       if (!isTruncated(choice.finish_reason)) finishContent(parser);
     }
@@ -218,18 +380,18 @@ function restoreResponse(body) {
   return body;
 }
 
-function createStreamState() {
-  return { choices: {} };
+function createStreamState(output = DEFAULT_OUTPUT) {
+  return { choices: {}, output };
 }
 
 function createChoice() {
   return { tools: {}, order: [], realCount: 0, hasFinal: false, nextText: 0, finished: false };
 }
 
-function classifyTool(choice, tool, isFinal) {
+function classifyTool(choice, tool, isFinal, output) {
   tool.kind = isFinal ? 'final' : 'real';
   if (isFinal) {
-    tool.parser = createContentParser();
+    tool.parser = createContentParser(output.contentKey, output.allowExtra);
     tool.buffer = '';
     choice.hasFinal = true;
   } else tool.outputIndex = choice.realCount++;
@@ -246,7 +408,7 @@ function flushPending(tool, outgoing) {
   delete tool.name;
 }
 
-function acceptPart(choice, part, outgoing) {
+function acceptPart(choice, part, outgoing, output) {
   let tool = choice.tools[part.index];
   if (!tool) {
     tool = choice.tools[part.index] = { name: '', pending: [], kind: null };
@@ -259,10 +421,10 @@ function acceptPart(choice, part, outgoing) {
   tool.name += part.function?.name || '';
   tool.pending.push(part);
   // Arguments establish the name boundary; an exact prefix may still grow.
-  if (part.function?.arguments) classifyTool(choice, tool, tool.name === FINAL_NAME);
-  else if ((tool.name && !FINAL_NAME.startsWith(tool.name))
+  if (part.function?.arguments) classifyTool(choice, tool, tool.name === output.name, output);
+  else if ((tool.name && !output.name.startsWith(tool.name))
     || (part.type && part.type !== 'function')) {
-    classifyTool(choice, tool, false);
+    classifyTool(choice, tool, false, output);
   }
   if (tool.kind) flushPending(tool, outgoing);
 }
@@ -286,16 +448,17 @@ function drainFinals(choice, finishing = false) {
 }
 
 function restoreChunk(chunk, state) {
+  const output = state.output || DEFAULT_OUTPUT;
   for (const choice of chunk.choices || []) {
     const current = state.choices[choice.index] ||= createChoice();
     const delta = choice.delta || {};
     const outgoing = [];
-    for (const part of delta.tool_calls || []) acceptPart(current, part, outgoing);
+    for (const part of delta.tool_calls || []) acceptPart(current, part, outgoing, output);
     const finishing = choice.finish_reason != null;
     if (finishing) {
       for (const tool of Object.values(current.tools)) {
         if (!tool.kind) {
-          classifyTool(current, tool, tool.name === FINAL_NAME);
+          classifyTool(current, tool, tool.name === output.name, output);
           flushPending(tool, outgoing);
         }
         if (tool.kind === 'final' && !isTruncated(choice.finish_reason)) finishContent(tool.parser);
@@ -380,6 +543,11 @@ const stabilityProperties = {
     type: 'string', title: { en: 'Exact answer boundary marker', zh: '标签修复的正文分界标记' }, maxLength: 256, default: '', examples: ['<answer>'],
     description: { en: 'Blank disables repair. Buffered mode only; repair at this exact, unique marker, never guess a blank-line boundary.', zh: '留空关闭；需缓冲模式。填写正文中唯一出现的精确分界标记（最多 256 个字符），不按空行猜测边界。' },
   },
+  continuation_prompt: {
+    type: 'string', format: 'textarea', title: { en: 'Continuation guidance', zh: '断流续写提示词' },
+    default: DEFAULT_CONTINUATION, maxLength: 16384,
+    description: { en: 'The user message appended for an eligible continuation. Plain text, no template expansion. Blank restores the default; empty-response retries do not use it.', zh: '仅在符合条件的断流续写中追加为 user 消息；原样发送，不展开模板。留空恢复默认，空回重试不使用。' },
+  },
   diagnostics: {
     type: 'boolean', title: { en: 'Response diagnostics', zh: '响应诊断元数据' }, default: false,
     description: { en: 'Add fc_gateway metadata such as mode and attempt count. Does not log prompts, answers or keys.', zh: '在响应中附加 fc_gateway 模式、调用次数等元数据，不记录提示词、正文或密钥。默认关闭。' },
@@ -410,7 +578,7 @@ function textParts(message) {
     : (Array.isArray(message.content) ? message.content.filter(p => p.type === 'text').map(p => p.text) : []);
 }
 
-function requestExperiments(body, config, random = Math.random) {
+function requestExperiments(body, config, random = Math.random, protectedMessage = null) {
   if (!config.enabled) return body;
   let result = body;
   const messages = body.messages || [];
@@ -423,7 +591,7 @@ function requestExperiments(body, config, random = Math.random) {
       let index = -1;
       for (let i = messages.length - 1; i >= 0; i--) {
         const m = messages[i];
-        if (m.role === 'user' && !m.tool_calls && !m.function_call
+        if (m !== protectedMessage && m.role === 'user' && !m.tool_calls && !m.function_call
           && textParts(m).some(text => typeof text === 'string' && text.trim() && !/^\s*<(?:think|thinking|konatan_planning)/i.test(text))) {
           index = i;
           break;
@@ -440,7 +608,7 @@ function requestExperiments(body, config, random = Math.random) {
   if (config.system_whitespace) {
     // Select once even when already salted: replay must not move to another system block.
     const items = result.messages || [];
-    const index = items.findIndex(m => m.role === 'system' && typeof m.content === 'string'
+    const index = items.findIndex(m => m !== protectedMessage && m.role === 'system' && typeof m.content === 'string'
       && m.content.includes('\n') && !/[<>{}\[\]`~]|__tfa_final_answer/.test(m.content));
     if (index >= 0 && !/ +\n/.test(items[index].content)) {
       const content = items[index].content.replace('\n', ' '.repeat(1 + Math.floor(random() * 3)) + '\n');
@@ -508,7 +676,6 @@ function completionSse(body, includeUsage = false) {
 }
 
 // --- recovery.js ---
-const CONTINUE = 'Continue the previous answer from its interruption. Output only the continuation, without repeating previous text or adding an introduction. Preserve its language and format.';
 const TEXT_TOOL = /<<<\s*\[\s*TOOL_(?:REQUEST|RESULT)\s*\]/i;
 
 function recoveryAllowed(body) {
@@ -601,7 +768,7 @@ function recoverCompletion(body, recovery, config) {
     recovery.lastReason = reason;
     const request = recovery.request;
     const next = reason === 'empty' ? request : { ...request, messages: [...request.messages,
-      { role: 'assistant', content: combined }, { role: 'user', content: CONTINUE }] };
+      { role: 'assistant', content: combined }, { role: 'user', content: config.continuation_prompt ?? DEFAULT_CONTINUATION }] };
     return { next, reason };
   }
   return { body: result, reason: stalled ? 'no_progress' : (reason ? 'limit' : 'terminal') };
@@ -651,6 +818,7 @@ const channelConfig = {
       description: { en: 'Blank restores -fc. Use the suffix switch for prefix-only aliases. Refresh the channel model list after editing.', zh: '留空恢复默认 -fc。仅使用前缀时请关闭“启用别名后缀”；修改后刷新渠道模型列表。' },
     },
     ...stabilityProperties,
+    ...toolProperties,
     with_tools: {
       type: 'string', title: { en: 'Choice with business tools', zh: '已有业务工具时的选择策略' }, default: 'required',
       enum: ['required', 'auto'],
@@ -680,7 +848,7 @@ export const meta = {
   apiVersion: 1,
   key: 'newapi_fc_gateway',
   name: { en: 'New API FC', zh: 'New API FC 回环' },
-  version: '2.2.1',
+  version: '2.3.0',
   author: { name: 'New API FC Gateway contributors' },
   description: { en: 'FC aliases with optional buffered recovery and request experiments', zh: 'FC 别名、可选缓冲续写与独立请求实验开关' },
   baseUrl: 'http://127.0.0.1:3000',
@@ -713,14 +881,14 @@ export function convertRequest(ctx, request) {
   if (!model) throw new Error('Expected a selected FC alias. Refresh and save the channel model list after changing its rules.');
   const original = { ...request.body, model };
   const prepared = controls.enabled && controls.fc_enabled ? prepareBody(original, config) : { body: original, active: false };
-  let body = requestExperiments(prepared.body, controls);
+  let body = requestExperiments(prepared.body, controls, Math.random, prepared.instruction);
   const buffered = controls.enabled && controls.transport === 'buffered';
   if (buffered) {
     body = { ...body, stream: false };
     delete body.stream_options;
   }
   const eligible = recoveryAllowed(original);
-  const state = { model: request.model, active: prepared.active, ...createStreamState(), controls,
+  const state = { model: request.model, active: prepared.active, ...createStreamState(prepared.output), controls,
     buffered, clientStream: request.stream === true, includeUsage: request.body.stream_options?.include_usage === true,
     repairAllowed: eligible };
   if (buffered && controls.max_continuations > 0 && (controls.continuation !== 'off' || controls.retry_empty)) {
@@ -729,6 +897,8 @@ export function convertRequest(ctx, request) {
       if (!stateFits(state)) throw new Error('Recovery request state exceeds the API v1 1 MiB limit. Disable recovery or reduce the context.');
     } else state.recoverySkipped = 'request_contract';
   }
+  // Streaming hooks do not need to copy unused continuation guidance on every event.
+  if (!state.recovery) delete controls.continuation_prompt;
   return { body, stream: buffered ? false : request.stream, state };
 }
 
@@ -752,7 +922,7 @@ export function convertResponse(ctx, response) {
     const state = JSON.parse(JSON.stringify(ctx.state));
     const controls = state.controls;
     if (state.buffered) completionShape(body);
-    if (state.active) restoreResponse(body);
+    if (state.active) restoreResponse(body, state.output);
     let recoveryReason = state.recoverySkipped || 'off';
     if (state.recovery) {
       const result = recoverCompletion(body, state.recovery, controls);
