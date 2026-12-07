@@ -45,8 +45,8 @@ export const channelConfig = {
 export function channelSettings(input = {}) {
   const switches = {};
   for (const key of ['publish_aliases', 'suffix_enabled']) {
-    const value = input[key] ?? channelConfig.properties[key].default;
-    if (typeof value !== 'boolean' || input[key] === null) throw new Error(`${key} must be a boolean.`);
+    const value = input[key] === undefined ? channelConfig.properties[key].default : input[key];
+    if (typeof value !== 'boolean') throw new Error(`${key} must be a boolean.`);
     switches[key] = value;
   }
   return normalizeConfig({

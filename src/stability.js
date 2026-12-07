@@ -48,7 +48,7 @@ export const stabilityProperties = {
   },
   sampling_jitter: {
     type: 'number', title: { en: 'Sampling jitter amplitude', zh: '采样参数扰动幅度' }, minimum: 0, maximum: 0.05, default: 0, examples: [0.002],
-    description: { en: 'Amplitude from 0 to 0.05 (for example 0.002). Zero or blank disables it; exact sampling endpoints stay unchanged.', zh: '范围 0–0.05，例如 0.002；0 或留空关闭。保留 temperature=0、top_p=0 等精确边界值。' },
+    description: { en: 'Amplitude from 0 to 0.05 (for example 0.002). Zero or blank disables it; exact endpoints stay unchanged. Hosts missing decimal steps need the frontend patch in CHANNEL_PANEL.md.', zh: '范围 0–0.05，例如 0.002；0 或留空关闭。保留 temperature=0、top_p=0 等精确边界值。宿主无法保存小数时需 CHANNEL_PANEL.md 中的前端补丁。' },
   },
   disable_provider_fallbacks: {
     type: 'boolean', title: { en: 'Disable provider fallbacks', zh: '禁用供应商 fallback' }, default: false,
@@ -179,7 +179,7 @@ export function completionSse(body, includeUsage = false) {
           ...(key === 'content' && choice.logprobs ? { logprobs: choice.logprobs } : {}), finish_reason: null }] }));
       }
     }
-    events.push(frame({ choices: [{ ...choice, delta: {}, message: undefined, logprobs: null, finish_reason: choice.finish_reason }] }));
+    events.push(frame({ choices: [{ ...choice, delta: {}, message: undefined, logprobs: null }] }));
   }
   if (includeUsage && usage != null) events.push(frame({ choices: [], usage }));
   return events.join('') + 'data: [DONE]\n\n';
