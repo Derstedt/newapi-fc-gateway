@@ -248,3 +248,37 @@ test('health is local and non-v1 routes are not sent to New API', async t => {
   assert.equal((await fetch(env.url + '/api/option/')).status, 404);
   assert.equal(env.calls.length, 0);
 });
+
+for (const streaming of [false, true]) {
+  test(`custom FC contract reaches the optional HTTP gateway (${streaming ? 'SSE' : 'JSON'})`, async t => {
+    const config = { ...defaultConfig, fc_tool_name: 'publish', fc_content_key: 'answer',
+      fc_prompt: 'Use {{tool_name}} and {{content_key}}.',
+      fc_parameters: { type: 'object', properties: { meta: { type: 'array' }, answer: { type: 'string' } }, required: ['answer'] } };
+    const env = await setup(t, (req, res, bytes) => {
+      if (req.url === '/v1/models') return json(res, models(['alpha']));
+      const received = JSON.parse(bytes);
+      assert.equal(received.tools.at(-1).function.name, 'publish');
+      assert.equal(received.messages[0].content, 'Use publish and answer.');
+      const args = JSON.stringify({ meta: [1, { answer: 'ignore' }], answer: '自定义正文😀' });
+      const call = { id: 'f', type: 'function', function: { name: 'publish', arguments: args } };
+      if (!streaming) return json(res, { model: 'alpha', choices: [{ index: 0, message: { role: 'assistant', tool_calls: [call] }, finish_reason: 'tool_calls' }] });
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      const chunk = delta => 'data: ' + JSON.stringify({ model: 'alpha', choices: [{ index: 0, delta, finish_reason: null }] }) + '\n\n';
+      res.write(chunk({ tool_calls: [{ ...call, index: 0, function: { name: 'publish', arguments: args.slice(0, 15) } }] }));
+      res.write(chunk({ tool_calls: [{ index: 0, function: { arguments: args.slice(15) } }] }));
+      res.end('data: ' + JSON.stringify({ model: 'alpha', choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] }) + '\n\ndata: [DONE]\n\n');
+    }, config);
+    const response = await post(env.url, { ...chat('alpha-fc'), stream: streaming });
+    assert.equal(response.status, 200);
+    if (streaming) {
+      const wire = await response.text();
+      assert.match(wire, /自定义正文😀/);
+      assert.doesNotMatch(wire, /publish|ignore|tfa_stream_error/);
+    } else {
+      const body = await response.json();
+      assert.equal(body.choices[0].message.content, '自定义正文😀');
+      assert.equal(body.model, 'alpha-fc');
+      assert.equal(body.choices[0].finish_reason, 'stop');
+    }
+  });
+}

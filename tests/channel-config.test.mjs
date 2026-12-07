@@ -10,7 +10,9 @@ const defaults = Object.fromEntries(Object.entries(fields).map(([key, field]) =>
 const names = ['enabled', 'publish_aliases', 'models', 'exclude', 'prefix', 'suffix_enabled', 'suffix',
   'fc_enabled', 'transport', 'continuation', 'retry_empty', 'max_continuations', 'short_response_chars',
   'overlap_chars', 'nonce', 'system_whitespace', 'sampling_jitter', 'disable_provider_fallbacks',
-  'thought_repair_marker', 'diagnostics', 'with_tools'];
+  'thought_repair_marker', 'continuation_prompt', 'diagnostics', 'fc_tool_name', 'fc_tool_description',
+  'fc_content_key', 'fc_content_description', 'fc_parameters', 'fc_prompt_enabled', 'fc_prompt', 'fc_prompt_role',
+  'fc_prompt_position', 'with_tools'];
 const request = model => ({ model, stream: true,
   body: { model, stream: true, messages: [{ role: 'user', content: 'hello' }], temperature: 0, top_p: 0 } });
 const catalog = config => convertResponse({ path: '/v1/models', config, state: null }, {
@@ -46,7 +48,7 @@ for (const key of names) {
     assert.equal(field.visibleWhen, undefined);
     for (const name of Object.keys(field)) {
       assert.ok(['type', 'title', 'description', 'default', 'enum', 'enumTitles', 'minimum', 'maximum',
-        'maxLength', 'examples', 'unit', 'items'].includes(name), `${key}.${name}`);
+        'minLength', 'maxLength', 'pattern', 'format', 'examples', 'unit', 'items'].includes(name), `${key}.${name}`);
     }
   });
 }

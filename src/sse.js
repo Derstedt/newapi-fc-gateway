@@ -47,8 +47,8 @@ function eventData(raw) {
   return { data: values.join('\n'), metadata, event };
 }
 
-export async function* rewriteSSE(readable, { active, model }) {
-  const state = createStreamState();
+export async function* rewriteSSE(readable, { active, model, output }) {
+  const state = createStreamState(output);
   try {
     for await (const raw of frames(readable)) {
       const { data, metadata, event } = eventData(raw);

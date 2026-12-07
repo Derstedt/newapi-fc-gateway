@@ -17,7 +17,7 @@ const fields = schema.properties
 const title = (key: string) => (fields[key].title as { en: string }).en
 const full = {
   enabled: true, publish_aliases: true, models: ['gemini-*', 'claude-*'], exclude: ['gemini-bad'],
-  prefix: 'panel/', suffix_enabled: true, suffix: '-ui', fc_enabled: true, with_tools: 'auto',
+  fc_prompt_enabled: true, prefix: 'panel/', suffix_enabled: true, suffix: '-ui', fc_enabled: true, with_tools: 'auto',
   transport: 'buffered', continuation: 'short', retry_empty: true, max_continuations: 2,
   short_response_chars: 128, overlap_chars: 12, nonce: 'last_user', system_whitespace: true,
   sampling_jitter: 0.002, disable_provider_fallbacks: true, thought_repair_marker: '<answer>', diagnostics: true,

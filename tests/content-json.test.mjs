@@ -101,7 +101,6 @@ const invalidArguments = [
   '{"content":"\\uD83DX"}',
   '{"content":"\\uD83D\\uD83D"}',
   '{"con tent":"text"}',
-  '{"cont\\u0065nt":"text"}',
   '\u00a0{"content":"text"}',
 ];
 
@@ -125,4 +124,9 @@ test('retains already decoded text when generation stops inside an escape', () =
   const state = createContentParser();
   assert.equal(readContent(state, '{"content":"partial\\uD8'), 'partial');
   assert.throws(() => finishContent(state), /incomplete/i);
+});
+
+// Escaping a property name does not change its identity in JSON.
+test('accepts escaped names matching the configured answer key', () => {
+  assert.equal(decode(['{"cont\\u0065nt":"text"}']), 'text');
 });

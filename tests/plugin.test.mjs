@@ -26,7 +26,7 @@ function event(ctx, body) {
 test('provider manifest declares only the two converted routes and native channel settings', () => {
   assert.equal(meta.apiVersion, 1);
   assert.equal(meta.key, 'newapi_fc_gateway');
-  assert.equal(meta.version, '2.2.1');
+  assert.equal(meta.version, '2.3.0');
   assert.equal(meta.baseUrl, 'http://127.0.0.1:3000');
   assert.deepEqual(meta.relay.map(route => [route.incoming_path, route.upstream_path, route.converter]), [
     ['/v1/chat/completions', '/v1/chat/completions', 'plugin'],

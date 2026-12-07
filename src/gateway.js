@@ -104,11 +104,11 @@ export function createGateway({ upstream, configPath }) {
 
     if (String(response.headers['content-type']).toLowerCase().includes('text/event-stream')) {
       res.writeHead(response.statusCode, { ...copyHeaders(response.headers, true), 'content-type': 'text/event-stream', 'cache-control': 'no-cache', 'x-accel-buffering': 'no' });
-      await pipeline(Readable.from(rewriteSSE(response, { active: prepared.active, model })), res);
+      await pipeline(Readable.from(rewriteSSE(response, { active: prepared.active, model, output: prepared.output })), res);
       return;
     }
     const result = JSON.parse(await readBody(response));
-    if (prepared.active && !result.error) restoreResponse(result);
+    if (prepared.active && !result.error) restoreResponse(result, prepared.output);
     if (typeof result.model === 'string') result.model = model;
     sendJSON(res, result, response.statusCode, response.headers);
   }

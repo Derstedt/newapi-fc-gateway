@@ -1,44 +1,30 @@
 import { createContentParser, readContent, finishContent } from './content-json.js';
-
-const FINAL_NAME = '__tfa_final_answer';
-const INSTRUCTION = `Write your complete user-facing final answer by calling ${FINAL_NAME} once.
-The content argument is the answer itself: preserve the requested depth, language, Markdown, equations and code.
-Use the other available tools normally when needed. Finish their work before giving the final answer.
-Do not repeat that answer in ordinary text, and do not wait for a result from this final-answer tool.`;
-const FINAL_TOOL = {
-  type: 'function',
-  function: {
-    name: FINAL_NAME,
-    description: 'Deliver the complete final answer to the user. This is an output channel, not an external action.',
-    parameters: {
-      type: 'object',
-      properties: { content: { type: 'string', description: 'The complete user-facing answer.' } },
-      required: ['content'],
-      additionalProperties: false,
-    },
-  },
-};
+import { compileTool, DEFAULT_OUTPUT } from './tool-config.js';
 
 export function prepareBody(body, config = {}) {
   const tools = body.tools || [];
   const bypass = body.tool_choice === 'none' || typeof body.tool_choice === 'object'
     || body.functions !== undefined || body.function_call !== undefined
     || (body.response_format && body.response_format.type !== 'text')
-    || (body.modalities || []).some(value => value !== 'text')
-    || tools.some(tool => tool.function?.name === FINAL_NAME);
+    || (body.modalities || []).some(value => value !== 'text');
   if (bypass) return { body, active: false };
+  const compiled = compileTool(config);
+  if (tools.some(tool => tool.function?.name === compiled.output.name)) return { body, active: false };
+  const messages = compiled.instruction
+    ? (compiled.position === 'append' ? [...body.messages, compiled.instruction] : [compiled.instruction, ...body.messages])
+    : body.messages;
   // Include the final tool in existing cached prefixes without moving or adding breakpoints.
   const cacheIndex = tools.findIndex(tool => tool.cache_control?.type === 'ephemeral');
   const injectedTools = [...tools];
-  injectedTools.splice(cacheIndex < 0 ? tools.length : cacheIndex, 0, FINAL_TOOL);
+  injectedTools.splice(cacheIndex < 0 ? tools.length : cacheIndex, 0, compiled.tool);
   return {
-    active: true,
+    active: true, output: compiled.output, instruction: compiled.instruction,
     body: {
       ...body,
-      messages: [{ role: 'system', content: INSTRUCTION }, ...body.messages],
+      messages,
       tools: injectedTools,
       tool_choice: tools.length ? (body.tool_choice === 'required' ? 'required' : config.with_tools || 'required')
-        : { type: 'function', function: { name: FINAL_NAME } },
+        : { type: 'function', function: { name: compiled.output.name } },
     },
   };
 }
@@ -51,19 +37,19 @@ function finalReason(reason, hasFinal, realCount) {
   return reason === 'tool_calls' && hasFinal && realCount === 0 ? 'stop' : reason;
 }
 
-export function restoreResponse(body) {
+export function restoreResponse(body, output = DEFAULT_OUTPUT) {
   for (const choice of body.choices || []) {
     const message = choice.message;
     if (!message?.tool_calls) continue;
     const realCalls = [];
     let content = '', hasFinal = false;
     for (const call of message.tool_calls) {
-      if (call.function?.name !== FINAL_NAME) {
+      if (call.function?.name !== output.name) {
         realCalls.push(call);
         continue;
       }
       hasFinal = true;
-      const parser = createContentParser();
+      const parser = createContentParser(output.contentKey, output.allowExtra);
       content += readContent(parser, call.function.arguments);
       if (!isTruncated(choice.finish_reason)) finishContent(parser);
     }
@@ -76,18 +62,18 @@ export function restoreResponse(body) {
   return body;
 }
 
-export function createStreamState() {
-  return { choices: {} };
+export function createStreamState(output = DEFAULT_OUTPUT) {
+  return { choices: {}, output };
 }
 
 function createChoice() {
   return { tools: {}, order: [], realCount: 0, hasFinal: false, nextText: 0, finished: false };
 }
 
-function classifyTool(choice, tool, isFinal) {
+function classifyTool(choice, tool, isFinal, output) {
   tool.kind = isFinal ? 'final' : 'real';
   if (isFinal) {
-    tool.parser = createContentParser();
+    tool.parser = createContentParser(output.contentKey, output.allowExtra);
     tool.buffer = '';
     choice.hasFinal = true;
   } else tool.outputIndex = choice.realCount++;
@@ -104,7 +90,7 @@ function flushPending(tool, outgoing) {
   delete tool.name;
 }
 
-function acceptPart(choice, part, outgoing) {
+function acceptPart(choice, part, outgoing, output) {
   let tool = choice.tools[part.index];
   if (!tool) {
     tool = choice.tools[part.index] = { name: '', pending: [], kind: null };
@@ -117,10 +103,10 @@ function acceptPart(choice, part, outgoing) {
   tool.name += part.function?.name || '';
   tool.pending.push(part);
   // Arguments establish the name boundary; an exact prefix may still grow.
-  if (part.function?.arguments) classifyTool(choice, tool, tool.name === FINAL_NAME);
-  else if ((tool.name && !FINAL_NAME.startsWith(tool.name))
+  if (part.function?.arguments) classifyTool(choice, tool, tool.name === output.name, output);
+  else if ((tool.name && !output.name.startsWith(tool.name))
     || (part.type && part.type !== 'function')) {
-    classifyTool(choice, tool, false);
+    classifyTool(choice, tool, false, output);
   }
   if (tool.kind) flushPending(tool, outgoing);
 }
@@ -144,16 +130,17 @@ function drainFinals(choice, finishing = false) {
 }
 
 export function restoreChunk(chunk, state) {
+  const output = state.output || DEFAULT_OUTPUT;
   for (const choice of chunk.choices || []) {
     const current = state.choices[choice.index] ||= createChoice();
     const delta = choice.delta || {};
     const outgoing = [];
-    for (const part of delta.tool_calls || []) acceptPart(current, part, outgoing);
+    for (const part of delta.tool_calls || []) acceptPart(current, part, outgoing, output);
     const finishing = choice.finish_reason != null;
     if (finishing) {
       for (const tool of Object.values(current.tools)) {
         if (!tool.kind) {
-          classifyTool(current, tool, tool.name === FINAL_NAME);
+          classifyTool(current, tool, tool.name === output.name, output);
           flushPending(tool, outgoing);
         }
         if (tool.kind === 'final' && !isTruncated(choice.finish_reason)) finishContent(tool.parser);

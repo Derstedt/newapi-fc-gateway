@@ -1,4 +1,4 @@
-const CONTINUE = 'Continue the previous answer from its interruption. Output only the continuation, without repeating previous text or adding an introduction. Preserve its language and format.';
+import { DEFAULT_CONTINUATION } from './tool-config.js';
 const TEXT_TOOL = /<<<\s*\[\s*TOOL_(?:REQUEST|RESULT)\s*\]/i;
 
 export function recoveryAllowed(body) {
@@ -91,7 +91,7 @@ export function recoverCompletion(body, recovery, config) {
     recovery.lastReason = reason;
     const request = recovery.request;
     const next = reason === 'empty' ? request : { ...request, messages: [...request.messages,
-      { role: 'assistant', content: combined }, { role: 'user', content: CONTINUE }] };
+      { role: 'assistant', content: combined }, { role: 'user', content: config.continuation_prompt ?? DEFAULT_CONTINUATION }] };
     return { next, reason };
   }
   return { body: result, reason: stalled ? 'no_progress' : (reason ? 'limit' : 'terminal') };
