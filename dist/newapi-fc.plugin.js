@@ -319,14 +319,265 @@ function finishStream(state) {
   }
 }
 
+// --- stability.js ---
+// Native-provider controls. Defaults deliberately preserve the FC-only path.
+const stabilityProperties = {
+  enabled: { type: 'boolean', title: { en: 'Enable processing', zh: '处理总开关（关闭后仅映射别名）' }, default: true },
+  fc_enabled: { type: 'boolean', title: { en: 'Final-answer function', zh: 'FC 正文输出' }, default: true },
+  transport: { type: 'string', title: { en: 'Upstream transport', zh: '传输模式：preserve 实时 / buffered 缓冲' }, enum: ['preserve', 'buffered'], default: 'preserve' },
+  continuation: { type: 'string', title: { en: 'Continuation policy', zh: '续写：off / truncated 长度截断 / short 加短回复启发式' }, enum: ['off', 'truncated', 'short'], default: 'off' },
+  max_continuations: { type: 'integer', title: { en: 'Additional request limit', zh: '额外请求上限（含空回重试）' }, minimum: 0, maximum: 8, default: 1 },
+  short_response_chars: { type: 'integer', title: { en: 'Short-response threshold', zh: '短回复阈值（Unicode 字符）' }, minimum: 1, maximum: 10000, default: 300 },
+  retry_empty: { type: 'boolean', title: { en: 'Retry empty text', zh: '重试无正文响应（不重试拒绝/过滤）' }, default: false },
+  overlap_chars: { type: 'integer', title: { en: 'Overlap window', zh: '续写去重窗口（0 关闭，可能误删有意重复）' }, minimum: 0, maximum: 256, default: 0 },
+  nonce: { type: 'string', title: { en: 'Cache experiment nonce', zh: '缓存实验随机标记：off / prefix / last_user' }, enum: ['off', 'prefix', 'last_user'], default: 'off' },
+  system_whitespace: { type: 'boolean', title: { en: 'Plain system whitespace experiment', zh: '纯文本系统消息空格扰动（实验）' }, default: false },
+  sampling_jitter: { type: 'number', title: { en: 'Sampling jitter amplitude', zh: '采样参数扰动幅度（0 关闭）' }, minimum: 0, maximum: 0.05, default: 0 },
+  disable_provider_fallbacks: { type: 'boolean', title: { en: 'Disable provider fallbacks', zh: '设置 provider.allow_fallbacks=false' }, default: false },
+  thought_repair_marker: { type: 'string', title: { en: 'Explicit answer boundary', zh: '思考标签修复的正文分界标记（空串关闭）' }, maxLength: 256, default: '' },
+  diagnostics: { type: 'boolean', title: { en: 'Response diagnostics', zh: '响应附加诊断元数据（不记录正文）' }, default: false },
+};
+
+function stabilityConfig(input = {}) {
+  const config = {};
+  for (const [key, spec] of Object.entries(stabilityProperties)) {
+    const value = input[key] === undefined ? spec.default : input[key];
+    const validType = spec.type === 'integer' ? Number.isInteger(value) : typeof value === spec.type;
+    if (!validType || (typeof value === 'number' && (!Number.isFinite(value) || value < spec.minimum || value > spec.maximum))
+      || (spec.enum && !spec.enum.includes(value)) || (spec.maxLength && value.length > spec.maxLength)) {
+      throw new Error(`Invalid ${key}.`);
+    }
+    config[key] = value;
+  }
+  if (config.enabled && config.transport !== 'buffered'
+    && (config.continuation !== 'off' || config.retry_empty || config.thought_repair_marker)) {
+    throw new Error('Continuation, empty retry and thought repair require transport=buffered.');
+  }
+  return config;
+}
+
+const NONCE = /<!-- fc-gateway:nonce=[a-z0-9]+ -->/;
+function textParts(message) {
+  return typeof message.content === 'string' ? [message.content]
+    : (Array.isArray(message.content) ? message.content.filter(p => p.type === 'text').map(p => p.text) : []);
+}
+
+function requestExperiments(body, config, random = Math.random) {
+  if (!config.enabled) return body;
+  let result = body;
+  const messages = body.messages || [];
+  if (config.nonce !== 'off' && !body.cachedContent && !body.cached_content
+    && !messages.some(m => textParts(m).some(text => typeof text === 'string' && NONCE.test(text)))) {
+    const marker = `<!-- fc-gateway:nonce=${Math.floor(random() * 0x100000000).toString(36)}${Math.floor(random() * 0x100000000).toString(36)} -->`;
+    if (config.nonce === 'prefix') {
+      result = { ...result, messages: [{ role: 'system', content: marker }, ...messages] };
+    } else {
+      let index = -1;
+      for (let i = messages.length - 1; i >= 0; i--) {
+        const m = messages[i];
+        if (m.role === 'user' && !m.tool_calls && !m.function_call
+          && textParts(m).some(text => typeof text === 'string' && text.trim() && !/^\s*<(?:think|thinking|konatan_planning)/i.test(text))) {
+          index = i;
+          break;
+        }
+      }
+      if (index >= 0) {
+        const message = messages[index];
+        const content = typeof message.content === 'string' ? message.content + '\n' + marker
+          : [...message.content, { type: 'text', text: marker }];
+        result = { ...result, messages: messages.map((m, i) => i === index ? { ...m, content } : m) };
+      }
+    }
+  }
+  if (config.system_whitespace) {
+    // Select once even when already salted: replay must not move to another system block.
+    const items = result.messages || [];
+    const index = items.findIndex(m => m.role === 'system' && typeof m.content === 'string'
+      && m.content.includes('\n') && !/[<>{}\[\]`~]|__tfa_final_answer/.test(m.content));
+    if (index >= 0 && !/ +\n/.test(items[index].content)) {
+      const content = items[index].content.replace('\n', ' '.repeat(1 + Math.floor(random() * 3)) + '\n');
+      result = { ...result, messages: items.map((m, i) => i === index ? { ...m, content } : m) };
+    }
+  }
+  if (config.sampling_jitter > 0) {
+    for (const [key, max] of [['temperature', 2], ['top_p', 1]]) {
+      const value = result[key];
+      // Exact endpoints, absent values and provider-specific out-of-range values stay intact.
+      if (typeof value === 'number' && value > 0 && value < max) {
+        const next = Math.max(0, Math.min(max, value + (random() * 2 - 1) * config.sampling_jitter));
+        result = { ...result, [key]: Number(next.toFixed(6)) };
+      }
+    }
+  }
+  if (config.disable_provider_fallbacks) {
+    if (result.provider != null && (typeof result.provider !== 'object' || Array.isArray(result.provider))) {
+      throw new Error('provider must be an object to set allow_fallbacks.');
+    }
+    result = { ...result, provider: { ...result.provider, allow_fallbacks: false } };
+  }
+  return result;
+}
+
+function repairThought(text, marker) {
+  if (!marker || typeof text !== 'string') return text;
+  const boundary = text.indexOf(marker);
+  if (boundary < 0 || text.indexOf(marker, boundary + marker.length) >= 0) return text;
+  // Parse only a leading thought block. Code/examples and ambiguous nesting stay unchanged.
+  const open = /^\s*<(think|thinking|konatan_planning~?)>/.exec(text);
+  if (!open || boundary < open[0].length || /```|~~~/.test(text.slice(0, boundary))) return text;
+  const tags = text.slice(open[0].length).match(/<\/?(?:think|thinking|konatan_planning~?)>/gi);
+  if (tags?.length) return text;
+  return text.slice(0, boundary) + `</${open[1]}>\n` + text.slice(boundary);
+}
+
+// A buffered response is emitted as SSE framing, not artificially paced token streaming.
+function completionSse(body, includeUsage = false) {
+  const { choices, usage, ...metadata } = body;
+  const frame = value => 'data: ' + JSON.stringify({ ...metadata, object: 'chat.completion.chunk',
+    ...(includeUsage ? { usage: null } : {}), ...value }) + '\n\n';
+  const events = [];
+  for (const choice of choices) {
+    const delta = { ...choice.message };
+    const textFields = {};
+    for (const key of ['reasoning_content', 'reasoning', 'content']) {
+      if (typeof delta[key] === 'string') { textFields[key] = delta[key]; delete delta[key]; }
+    }
+    if (delta.tool_calls) delta.tool_calls = delta.tool_calls.map((call, index) => ({ ...call, index }));
+    events.push(frame({ choices: [{ ...choice, delta, message: undefined, logprobs: null, finish_reason: null }] }));
+    for (const [key, text] of Object.entries(textFields)) {
+      const points = Array.from(text);
+      // Preserve token/logprob alignment when requested; ordinary text has bounded frames.
+      const size = key === 'content' && choice.logprobs ? Math.max(1, points.length) : 2048;
+      for (let start = 0; start < points.length; start += size) {
+        events.push(frame({ choices: [{ index: choice.index, delta: { [key]: points.slice(start, start + size).join('') },
+          ...(key === 'content' && choice.logprobs ? { logprobs: choice.logprobs } : {}), finish_reason: null }] }));
+      }
+    }
+    events.push(frame({ choices: [{ ...choice, delta: {}, message: undefined, logprobs: null }] }));
+  }
+  if (includeUsage && usage != null) events.push(frame({ choices: [], usage }));
+  return events.join('') + 'data: [DONE]\n\n';
+}
+
+// --- recovery.js ---
+const CONTINUE = 'Continue the previous answer from its interruption. Output only the continuation, without repeating previous text or adding an introduction. Preserve its language and format.';
+const TEXT_TOOL = /<<<\s*\[\s*TOOL_(?:REQUEST|RESULT)\s*\]/i;
+
+function recoveryAllowed(body) {
+  return Array.isArray(body.messages) && (body.n == null || body.n === 1)
+    && !(body.tools?.length || body.functions?.length || body.function_call || body.logprobs)
+    && (body.tool_choice == null || body.tool_choice === 'auto' || body.tool_choice === 'none')
+    && (!body.response_format || body.response_format.type === 'text')
+    && !(body.modalities || []).some(value => value !== 'text')
+    && !(typeof body.stop === 'string' || body.stop?.length)
+    && !body.messages.some(m => ['tool', 'function'].includes(m.role) || m.tool_calls?.length || m.function_call);
+}
+
+function continuationReason(body, config) {
+  if (body.choices?.length !== 1) return null;
+  const choice = body.choices[0], message = choice.message;
+  if (!message || message.refusal || message.tool_calls?.length || message.function_call
+    || message.audio || message.annotations?.length || TEXT_TOOL.test(message.content || '')) return null;
+  if (!['stop', 'length'].includes(choice.finish_reason)) return null;
+  if (message.content != null && typeof message.content !== 'string') return null;
+  const text = message.content || '';
+  if (!text.trim()) return config.retry_empty ? 'empty' : null;
+  if (config.continuation === 'off') return null;
+  if (choice.finish_reason === 'length') return 'length';
+  if (config.continuation !== 'short' || Array.from(text).length > config.short_response_chars) return null;
+  const tail = text.trimEnd();
+  return /[.!?。！？；;…:"'”’》」』】）)\]}>`|]$/u.test(tail) ? null : 'short_stop';
+}
+
+function joinText(previous, next, window) {
+  if (!window || !previous || !next) return previous + next;
+  const left = Array.from(previous).slice(-window), right = Array.from(next);
+  for (let size = Math.min(left.length, right.length, window); size > 0; size--) {
+    if (left.slice(-size).join('') === right.slice(0, size).join('')) return previous + right.slice(size).join('');
+  }
+  return previous + next;
+}
+
+function addUsage(left, right) {
+  const result = { ...left };
+  for (const [key, value] of Object.entries(right || {})) {
+    if (typeof value === 'number' && Number.isFinite(value)) result[key] = (typeof result[key] === 'number' ? result[key] : 0) + value;
+    else if (value && typeof value === 'object' && !Array.isArray(value)) result[key] = addUsage(result[key], value);
+  }
+  return result;
+}
+
+function createRecovery(request) {
+  return { request, attempts: 0, result: null, usage: null, usageComplete: true };
+}
+
+// Mutates only the caller-owned JSON copy of request state, never a hook input.
+function recoverCompletion(body, recovery, config) {
+  const previous = recovery.result;
+  const oldText = previous?.choices?.[0]?.message?.content || '';
+  if (previous && body.choices?.length !== 1) throw new Error('Continuation returned multiple or missing choices.');
+  if (previous && (body.choices[0].message?.tool_calls?.length || body.choices[0].message?.function_call)) {
+    throw new Error('Continuation unexpectedly returned a business tool.');
+  }
+  const message = body.choices?.[0]?.message;
+  if (previous && ((message?.content != null && typeof message.content !== 'string')
+    || message?.audio || message?.annotations?.length)) throw new Error('Continuation returned non-text output.');
+  const nextText = typeof message?.content === 'string' ? message.content : '';
+  const combined = previous ? joinText(oldText, nextText, config.overlap_chars) : nextText;
+  const stalled = !!previous && combined === oldText;
+  recovery.usageComplete &&= Number.isFinite(body.usage?.prompt_tokens) && Number.isFinite(body.usage?.completion_tokens);
+  if (body.usage != null) recovery.usage = addUsage(recovery.usage, body.usage);
+  let result = body;
+  if (previous) {
+    const choice = body.choices[0];
+    result = { ...body, id: previous.id ?? body.id, created: previous.created ?? body.created,
+      choices: [{ ...choice, message: { ...message, content: combined } }] };
+    if (stalled && choice.finish_reason === 'stop' && !message.refusal) {
+      result.choices[0].finish_reason = previous.choices[0].finish_reason;
+    }
+    for (const key of ['reasoning_content', 'reasoning']) {
+      const earlier = previous.choices[0].message[key], later = message[key];
+      if (typeof earlier === 'string' && (later == null || typeof later === 'string')) {
+        result.choices[0].message[key] = earlier + (later ? '\n\n' + later : '');
+      }
+    }
+    // Token log probabilities from one attempt do not describe the concatenated answer.
+    delete result.choices[0].logprobs;
+    if (recovery.usage != null) result.usage = recovery.usage;
+    else delete result.usage;
+  }
+  recovery.result = result;
+  const reason = stalled ? null : continuationReason(result, config);
+  if (reason && recovery.attempts < config.max_continuations) {
+    recovery.attempts++;
+    recovery.lastReason = reason;
+    const request = recovery.request;
+    const next = reason === 'empty' ? request : { ...request, messages: [...request.messages,
+      { role: 'assistant', content: combined }, { role: 'user', content: CONTINUE }] };
+    return { next, reason };
+  }
+  return { body: result, reason: stalled ? 'no_progress' : (reason ? 'limit' : 'terminal') };
+}
+
+function stateFits(state) {
+  // API v1 state is limited to 1 MiB. Leave room for adapter bookkeeping.
+  let bytes = 0;
+  for (const point of JSON.stringify(state)) {
+    const code = point.codePointAt(0);
+    bytes += code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
+    if (bytes > 1000000) return false;
+  }
+  return true;
+}
+
 // --- plugin.js ---
 export const meta = {
   apiVersion: 1,
   key: 'newapi_fc_gateway',
   name: { en: 'New API FC', zh: 'New API FC 回环' },
-  version: '2.1.1',
+  version: '2.2.0',
   author: { name: 'New API FC Gateway contributors' },
-  description: { en: 'Selected model aliases with tool-based final answers', zh: '为所选原模型生成别名，通过工具生成并还原正文' },
+  description: { en: 'FC aliases with optional buffered recovery and request experiments', zh: 'FC 别名、可选缓冲续写与独立请求实验开关' },
   baseUrl: 'http://127.0.0.1:3000',
   keyHint: { en: 'New API model key fixed to the raw group', zh: '固定使用 raw 分组的 New API 模型调用 Key' },
   relay: [
@@ -336,6 +587,7 @@ export const meta = {
   channelConfig: {
     type: 'object',
     properties: {
+      ...stabilityProperties,
       models: {
         type: 'array', title: { en: 'Original model patterns', zh: '原模型选择规则' },
         description: { en: 'Exact names or * patterns; select published aliases in the channel model list', zh: '填写原模型精确名或 * 通配规则，再从渠道模型列表批量选择别名' },
@@ -371,25 +623,88 @@ function decodeBody(text) {
 
 export function convertRequest(ctx, request) {
   const config = pluginConfig(ctx);
+  const controls = stabilityConfig(config);
   const model = candidateForAlias(request.model, config);
   if (!model) throw new Error('Expected a selected FC alias. Refresh and save the channel model list after changing its rules.');
-  const { body, active } = prepareBody({ ...request.body, model }, config);
-  return { body, stream: request.stream, state: { model: request.model, active, ...createStreamState() } };
+  const original = { ...request.body, model };
+  const prepared = controls.enabled && controls.fc_enabled ? prepareBody(original, config) : { body: original, active: false };
+  let body = requestExperiments(prepared.body, controls);
+  const buffered = controls.enabled && controls.transport === 'buffered';
+  if (buffered) {
+    body = { ...body, stream: false };
+    delete body.stream_options;
+  }
+  const eligible = recoveryAllowed(original);
+  const state = { model: request.model, active: prepared.active, ...createStreamState(), controls,
+    buffered, clientStream: request.stream === true, includeUsage: request.body.stream_options?.include_usage === true,
+    repairAllowed: eligible };
+  if (buffered && controls.max_continuations > 0 && (controls.continuation !== 'off' || controls.retry_empty)) {
+    if (eligible) {
+      state.recovery = createRecovery(body);
+      if (!stateFits(state)) throw new Error('Recovery request state exceeds the API v1 1 MiB limit. Disable recovery or reduce the context.');
+    } else state.recoverySkipped = 'request_contract';
+  }
+  return { body, stream: buffered ? false : request.stream, state };
+}
+
+function completionShape(body) {
+  if (!Array.isArray(body.choices) || !body.choices.length || body.choices.some(choice =>
+    !choice.message || typeof choice.message !== 'object' || typeof choice.finish_reason !== 'string')) {
+    throw new Error('Expected a complete Chat Completions JSON response.');
+  }
 }
 
 export function convertResponse(ctx, response) {
-  // New API retains the original HTTP status and body on its error path.
+  // Errors, including later chained-request errors, retain the host's status and body.
   if (response.status < 200 || response.status >= 300) return { body: response.body };
   try {
-    const body = decodeBody(response.body);
-    // Model discovery calls only this hook, with no request state.
+    let body = decodeBody(response.body);
     if (ctx.path === '/v1/models') {
       const catalog = buildCatalog(body, pluginConfig(ctx));
       catalog.body.data = catalog.body.data.filter(model => catalog.aliases.has(model.id));
       return { body: catalog.body };
     }
-    if (ctx.state.active) restoreResponse(body);
-    if (typeof body.model === 'string') body.model = ctx.state.model;
+    const state = JSON.parse(JSON.stringify(ctx.state));
+    const controls = state.controls;
+    if (state.buffered) completionShape(body);
+    if (state.active) restoreResponse(body);
+    let recoveryReason = state.recoverySkipped || 'off';
+    if (state.recovery) {
+      const result = recoverCompletion(body, state.recovery, controls);
+      recoveryReason = result.reason;
+      if (result.next && stateFits(state)) {
+        return { next: { body: result.next, stream: false }, state };
+      }
+      body = result.body || state.recovery.result;
+      if (result.next) {
+        state.recovery.attempts--; // This proposed request was never sent.
+        recoveryReason = 'state_limit';
+        body.fc_gateway = { ...body.fc_gateway, recovery: recoveryReason };
+      }
+    }
+    if (state.recovery?.attempts && !state.recovery.usageComplete) {
+      body.fc_gateway = { ...body.fc_gateway, attempts: state.recovery.attempts + 1, usage_complete: false };
+    }
+    let repaired = false;
+    if (controls.enabled && state.buffered && state.repairAllowed && controls.thought_repair_marker) {
+      for (const choice of body.choices || []) {
+        if (choice.message.refusal || choice.finish_reason !== 'stop' || choice.message.tool_calls?.length) continue;
+        const before = choice.message.content;
+        const after = repairThought(before, controls.thought_repair_marker);
+        repaired ||= after !== before;
+        choice.message.content = after;
+      }
+    }
+    if (controls.enabled && controls.diagnostics) {
+      body.fc_gateway = { ...body.fc_gateway, fc: state.active, transport: state.buffered ? 'buffered' : 'preserve',
+        attempts: (state.recovery?.attempts || 0) + 1, recovery: recoveryReason,
+        usage_complete: state.recovery?.usageComplete ?? (body.usage != null), thought_repaired: repaired,
+        upstream_model: body.model };
+    }
+    if (typeof body.model === 'string') body.model = state.model;
+    if (state.buffered && state.clientStream) {
+      return { body: completionSse(body, state.includeUsage || body.usage != null), contentType: 'text/event-stream; charset=utf-8' };
+    }
     return { body };
   } catch (error) {
     return conversionError(error);
@@ -398,15 +713,19 @@ export function convertResponse(ctx, response) {
 
 export function convertStreamEvent(ctx, input) {
   try {
+    const state = JSON.parse(JSON.stringify(ctx.state));
     if (input.done || input.data === '[DONE]') {
-      if (ctx.state.active) finishStream(ctx.state);
+      if (state.active) finishStream(state);
       return input.done ? {} : { events: [{ data: '[DONE]' }] };
     }
     if (!input.data) return {};
     const body = decodeBody(input.data);
-    if (ctx.state.active) restoreChunk(body, ctx.state);
-    if (typeof body.model === 'string') body.model = ctx.state.model;
-    return { events: [{ ...(input.event ? { event: input.event } : {}), data: body }], state: ctx.state };
+    if (state.active) restoreChunk(body, state);
+    if (typeof body.model === 'string') body.model = state.model;
+    if (state.controls.enabled && state.controls.diagnostics && body.choices?.some(c => c.finish_reason != null)) {
+      body.fc_gateway = { fc: state.active, transport: 'preserve', attempts: 1, recovery: 'off' };
+    }
+    return { events: [{ ...(input.event ? { event: input.event } : {}), data: body }], state };
   } catch (error) {
     return conversionError(error);
   }

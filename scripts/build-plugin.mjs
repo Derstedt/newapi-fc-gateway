@@ -1,7 +1,7 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 
 const root = new URL('../', import.meta.url);
-const files = ['aliases.js', 'content-json.js', 'transform.js', 'plugin.js'];
+const files = ['aliases.js', 'content-json.js', 'transform.js', 'stability.js', 'recovery.js', 'plugin.js'];
 const parts = await Promise.all(files.map(async name => {
   let source = await readFile(new URL(`src/${name}`, root), 'utf8');
   source = source.replace(/^import\b[^;]*;\r?\n/gm, '');

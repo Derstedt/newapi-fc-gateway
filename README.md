@@ -6,7 +6,7 @@
 
 **无需增加 Docker 容器或监听服务。** 上传 [dist/newapi-fc.plugin.js](dist/newapi-fc.plugin.js)，在 New API 中创建一个 FC 插件渠道，回环调用本实例的原有模型。客户端继续使用原 New API 地址。
 
-版本 **2.1.1**；插件标识 `newapi_fc_gateway`；已按 New API `v1.0.0-rc.51` 的 Provider Plugin API v1 核对接口。
+版本 **2.2.0**；插件标识 `newapi_fc_gateway`。沿用 Provider Plugin API v1，新增缓冲续写依赖宿主的 `convertResponse.next` 支持；接口核查与限制见 [稳定性开关说明](docs/STABILITY.md)。
 
 ### 快速接入
 
@@ -29,7 +29,7 @@
 | `model-a-fc` | `model-a` | FC 插件渠道 → 内部 raw 分组 → 原有渠道 |
 | `fc/model-a` | `model-a` | 自定义前缀配置下的 FC 别名 |
 
-插件设置提供五项配置：
+基础模型设置保留以下五项配置；新增独立开关见 [FC、续写与请求实验](docs/STABILITY.md)：
 
 ```json
 {
@@ -51,7 +51,7 @@
 
 没有业务工具时指定正文工具；有业务工具时默认要求选择工具，模型可先调用业务工具，再在后续轮次交付正文。`with_tools: "auto"` 允许模型自行选择，客户端明确的 `tool_choice: "required"` 仍保留。`none`、指定工具、旧版 function 接口、结构化或非文本输出按原约定旁路正文注入，响应中的模型别名仍会还原。
 
-FC 转换用于 `/v1/chat/completions` 的 JSON/SSE，所选原模型及渠道需要支持此接口的 function tools。用量、推理字段、拒绝字段和截断原因保留；插件不自动重试或续写。
+FC 转换用于 `/v1/chat/completions` 的 JSON/SSE，所选原模型及渠道需要支持此接口的 function tools。用量、推理字段、拒绝字段和截断原因保留；默认不自动重试或续写。2.2.0 可单独关闭 FC、选择缓冲传输、开启有限续写/空回重试，或进行默认关闭的请求指纹实验；不承诺降低拒绝率或阻止模型替换。
 
 ## 提示词缓存
 
@@ -61,7 +61,7 @@ v2.1.1 在存在工具级 `cache_control` 断点时，将正文工具放到首�
 
 ## 回环的请求与记账
 
-回环经过两次 New API 鉴权、日志和额度结算，实际供应商生成一次：外层记在调用用户与 FC 别名，内层记在内部 Key 所属账号与原模型。若只希望外层收费，可将专用 `raw` 分组倍率设置为 `0`；原模型价格配置仍需保留，FC 别名也需配置价格。具体设置见 [安装说明](docs/PLUGIN.md)。
+回环经过两次 New API 鉴权、日志和额度结算，默认实际供应商生成一次；显式开启恢复后可能追加请求并增加用量：外层记在调用用户与 FC 别名，内层记在内部 Key 所属账号与原模型。若只希望外层收费，可将专用 `raw` 分组倍率设置为 `0`；原模型价格配置仍需保留，FC 别名也需配置价格。具体设置见 [安装说明](docs/PLUGIN.md)。
 
 内部 Key 固定 `raw`，避免自动分组或跨组回退；FC 渠道不加入 `raw`。这样模型发现只看原渠道，真实模型调用也只走原渠道。
 
@@ -88,10 +88,13 @@ node --test tests/*.test.mjs
 python3 -m unittest discover -s tests -p test_manage_plugin.py
 ```
 
-项目无第三方运行时或开发依赖。`src/plugin.js` 只适配宿主接口，共用 `src/aliases.js`、`src/transform.js`、`src/content-json.js`，构建脚本将它们合并为可独立上传的 JS。
+项目无第三方运行时或开发依赖。`src/plugin.js` 只适配宿主接口，共用 `src/aliases.js`、`src/transform.js`、`src/content-json.js`，`src/stability.js` 和 `src/recovery.js` 分别管理可选实验与缓冲恢复，构建脚本将这些模块合并为可独立上传的 JS。
 
 测试覆盖独立 JS 沙箱、每事件 JSON 状态传递和真实本地 HTTP 回环模拟。宿主接口按官方文档与源码核查；模拟测试不代表已运行用户的 New API 容器。正文仍由 HTTP/SSE 传输，具体模型的正文质量与断流表现可用原名和 FC 别名对比。
 
+- [2.2.0 稳定性开关与源方案比较](docs/STABILITY.md)
+- [2.2.0 实施计划与实施前审查](docs/STABILITY_PLAN.md)
+- [2.2.0 实施后审查与验证](docs/STABILITY_REVIEW.md)
 - [插件设计](docs/PLUGIN_DESIGN.md)
 - [插件实施计划](docs/PLUGIN_PLAN.md)
 - [插件三轮 review 与验证](docs/PLUGIN_REVIEW.md)
