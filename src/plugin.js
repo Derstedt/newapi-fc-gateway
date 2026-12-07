@@ -8,7 +8,7 @@ export const meta = {
   apiVersion: 1,
   key: 'newapi_fc_gateway',
   name: { en: 'New API FC', zh: 'New API FC 回环' },
-  version: '2.2.1',
+  version: '2.3.0',
   author: { name: 'New API FC Gateway contributors' },
   description: { en: 'FC aliases with optional buffered recovery and request experiments', zh: 'FC 别名、可选缓冲续写与独立请求实验开关' },
   baseUrl: 'http://127.0.0.1:3000',
@@ -41,14 +41,14 @@ export function convertRequest(ctx, request) {
   if (!model) throw new Error('Expected a selected FC alias. Refresh and save the channel model list after changing its rules.');
   const original = { ...request.body, model };
   const prepared = controls.enabled && controls.fc_enabled ? prepareBody(original, config) : { body: original, active: false };
-  let body = requestExperiments(prepared.body, controls);
+  let body = requestExperiments(prepared.body, controls, Math.random, prepared.instruction);
   const buffered = controls.enabled && controls.transport === 'buffered';
   if (buffered) {
     body = { ...body, stream: false };
     delete body.stream_options;
   }
   const eligible = recoveryAllowed(original);
-  const state = { model: request.model, active: prepared.active, ...createStreamState(), controls,
+  const state = { model: request.model, active: prepared.active, ...createStreamState(prepared.output), controls,
     buffered, clientStream: request.stream === true, includeUsage: request.body.stream_options?.include_usage === true,
     repairAllowed: eligible };
   if (buffered && controls.max_continuations > 0 && (controls.continuation !== 'off' || controls.retry_empty)) {
@@ -80,7 +80,7 @@ export function convertResponse(ctx, response) {
     const state = JSON.parse(JSON.stringify(ctx.state));
     const controls = state.controls;
     if (state.buffered) completionShape(body);
-    if (state.active) restoreResponse(body);
+    if (state.active) restoreResponse(body, state.output);
     let recoveryReason = state.recoverySkipped || 'off';
     if (state.recovery) {
       const result = recoverCompletion(body, state.recovery, controls);

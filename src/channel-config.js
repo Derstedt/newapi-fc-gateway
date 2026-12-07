@@ -1,4 +1,5 @@
 import { normalizeConfig } from './aliases.js';
+import { toolProperties } from './tool-config.js';
 import { stabilityProperties } from './stability.js';
 
 // This is the native channel editor's schema, not a second settings store.
@@ -33,6 +34,7 @@ export const channelConfig = {
       description: { en: 'Blank restores -fc. Use the suffix switch for prefix-only aliases. Refresh the channel model list after editing.', zh: '留空恢复默认 -fc。仅使用前缀时请关闭“启用别名后缀”；修改后刷新渠道模型列表。' },
     },
     ...stabilityProperties,
+    ...toolProperties,
     with_tools: {
       type: 'string', title: { en: 'Choice with business tools', zh: '已有业务工具时的选择策略' }, default: 'required',
       enum: ['required', 'auto'],

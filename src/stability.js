@@ -1,3 +1,5 @@
+import { DEFAULT_CONTINUATION } from './tool-config.js';
+
 // Native-provider controls. Defaults deliberately preserve the FC-only path.
 export const stabilityProperties = {
   enabled: {
@@ -58,6 +60,11 @@ export const stabilityProperties = {
     type: 'string', title: { en: 'Exact answer boundary marker', zh: '标签修复的正文分界标记' }, maxLength: 256, default: '', examples: ['<answer>'],
     description: { en: 'Blank disables repair. Buffered mode only; repair at this exact, unique marker, never guess a blank-line boundary.', zh: '留空关闭；需缓冲模式。填写正文中唯一出现的精确分界标记（最多 256 个字符），不按空行猜测边界。' },
   },
+  continuation_prompt: {
+    type: 'string', format: 'textarea', title: { en: 'Continuation guidance', zh: '断流续写提示词' },
+    default: DEFAULT_CONTINUATION, maxLength: 16384,
+    description: { en: 'The user message appended for an eligible continuation. Plain text, no template expansion. Blank restores the default; empty-response retries do not use it.', zh: '仅在符合条件的断流续写中追加为 user 消息；原样发送，不展开模板。留空恢复默认，空回重试不使用。' },
+  },
   diagnostics: {
     type: 'boolean', title: { en: 'Response diagnostics', zh: '响应诊断元数据' }, default: false,
     description: { en: 'Add fc_gateway metadata such as mode and attempt count. Does not log prompts, answers or keys.', zh: '在响应中附加 fc_gateway 模式、调用次数等元数据，不记录提示词、正文或密钥。默认关闭。' },
@@ -88,7 +95,7 @@ function textParts(message) {
     : (Array.isArray(message.content) ? message.content.filter(p => p.type === 'text').map(p => p.text) : []);
 }
 
-export function requestExperiments(body, config, random = Math.random) {
+export function requestExperiments(body, config, random = Math.random, protectedMessage = null) {
   if (!config.enabled) return body;
   let result = body;
   const messages = body.messages || [];
@@ -101,7 +108,7 @@ export function requestExperiments(body, config, random = Math.random) {
       let index = -1;
       for (let i = messages.length - 1; i >= 0; i--) {
         const m = messages[i];
-        if (m.role === 'user' && !m.tool_calls && !m.function_call
+        if (m !== protectedMessage && m.role === 'user' && !m.tool_calls && !m.function_call
           && textParts(m).some(text => typeof text === 'string' && text.trim() && !/^\s*<(?:think|thinking|konatan_planning)/i.test(text))) {
           index = i;
           break;
@@ -118,7 +125,7 @@ export function requestExperiments(body, config, random = Math.random) {
   if (config.system_whitespace) {
     // Select once even when already salted: replay must not move to another system block.
     const items = result.messages || [];
-    const index = items.findIndex(m => m.role === 'system' && typeof m.content === 'string'
+    const index = items.findIndex(m => m !== protectedMessage && m.role === 'system' && typeof m.content === 'string'
       && m.content.includes('\n') && !/[<>{}\[\]`~]|__tfa_final_answer/.test(m.content));
     if (index >= 0 && !/ +\n/.test(items[index].content)) {
       const content = items[index].content.replace('\n', ' '.repeat(1 + Math.floor(random() * 3)) + '\n');
