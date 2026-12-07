@@ -1,19 +1,67 @@
 // Native-provider controls. Defaults deliberately preserve the FC-only path.
 export const stabilityProperties = {
-  enabled: { type: 'boolean', title: { en: 'Enable processing', zh: '处理总开关（关闭后仅映射别名）' }, default: true },
-  fc_enabled: { type: 'boolean', title: { en: 'Final-answer function', zh: 'FC 正文输出' }, default: true },
-  transport: { type: 'string', title: { en: 'Upstream transport', zh: '传输模式：preserve 实时 / buffered 缓冲' }, enum: ['preserve', 'buffered'], default: 'preserve' },
-  continuation: { type: 'string', title: { en: 'Continuation policy', zh: '续写：off / truncated 长度截断 / short 加短回复启发式' }, enum: ['off', 'truncated', 'short'], default: 'off' },
-  max_continuations: { type: 'integer', title: { en: 'Additional request limit', zh: '额外请求上限（含空回重试）' }, minimum: 0, maximum: 8, default: 1 },
-  short_response_chars: { type: 'integer', title: { en: 'Short-response threshold', zh: '短回复阈值（Unicode 字符）' }, minimum: 1, maximum: 10000, default: 300 },
-  retry_empty: { type: 'boolean', title: { en: 'Retry empty text', zh: '重试无正文响应（不重试拒绝/过滤）' }, default: false },
-  overlap_chars: { type: 'integer', title: { en: 'Overlap window', zh: '续写去重窗口（0 关闭，可能误删有意重复）' }, minimum: 0, maximum: 256, default: 0 },
-  nonce: { type: 'string', title: { en: 'Cache experiment nonce', zh: '缓存实验随机标记：off / prefix / last_user' }, enum: ['off', 'prefix', 'last_user'], default: 'off' },
-  system_whitespace: { type: 'boolean', title: { en: 'Plain system whitespace experiment', zh: '纯文本系统消息空格扰动（实验）' }, default: false },
-  sampling_jitter: { type: 'number', title: { en: 'Sampling jitter amplitude', zh: '采样参数扰动幅度（0 关闭）' }, minimum: 0, maximum: 0.05, default: 0 },
-  disable_provider_fallbacks: { type: 'boolean', title: { en: 'Disable provider fallbacks', zh: '设置 provider.allow_fallbacks=false' }, default: false },
-  thought_repair_marker: { type: 'string', title: { en: 'Explicit answer boundary', zh: '思考标签修复的正文分界标记（空串关闭）' }, maxLength: 256, default: '' },
-  diagnostics: { type: 'boolean', title: { en: 'Response diagnostics', zh: '响应附加诊断元数据（不记录正文）' }, default: false },
+  enabled: {
+    type: 'boolean', title: { en: 'Enable processing', zh: '处理总开关' }, default: true,
+    description: { en: 'Off keeps alias mapping only. Other settings are retained but inactive.', zh: '关闭后仅映射模型别名；其余处理设置保留，但不执行。默认开启。' },
+  },
+  fc_enabled: {
+    type: 'boolean', title: { en: 'Final-answer function', zh: 'FC 正文输出' }, default: true,
+    description: { en: 'Use a final-answer function and restore it to text. Business tools remain available.', zh: '通过正文函数生成回答并还原为文本；保留业务工具。关闭可对照普通文本输出，默认开启。' },
+  },
+  transport: {
+    type: 'string', title: { en: 'Upstream transport', zh: '上游传输模式' }, default: 'preserve',
+    enum: ['preserve', 'buffered'],
+    enumTitles: [{ en: 'Preserve real-time streaming', zh: '保留实时流式' }, { en: 'Buffer complete responses', zh: '缓冲完整响应' }],
+    description: { en: 'Recovery and thought repair require buffered mode. Buffered SSE is sent only after generation completes.', zh: '续写、空回重试和标签修复要求缓冲模式。缓冲时等待完整结果，再返回 JSON 或 SSE，不是实时逐字输出。' },
+  },
+  continuation: {
+    type: 'string', title: { en: 'Continuation policy', zh: '自动续写策略' }, default: 'off',
+    enum: ['off', 'truncated', 'short'],
+    enumTitles: [{ en: 'Off', zh: '关闭' }, { en: 'Length truncation only', zh: '仅长度截断' }, { en: 'Truncation and short replies', zh: '长度截断及短回复' }],
+    description: { en: 'Requires buffered mode. Short replies use a heuristic and can be complete answers. Additional calls cost tokens.', zh: '需选择缓冲模式。短回复判断可能误判正常答案；每次续写都是额外调用并产生用量。不恢复拒绝或过滤。' },
+  },
+  retry_empty: {
+    type: 'boolean', title: { en: 'Retry empty text', zh: '空正文重试' }, default: false,
+    description: { en: 'Requires buffered mode. Shares the additional-request limit; refusals and filters are not retried.', zh: '需选择缓冲模式，与续写共用额外请求上限。重试无正文结果，不重试拒绝、过滤或 HTTP 错误。默认关闭。' },
+  },
+  max_continuations: {
+    type: 'integer', title: { en: 'Additional request limit', zh: '额外请求上限' }, minimum: 0, maximum: 8, default: 1, examples: [1],
+    description: { en: 'Shared by continuation and empty retries. Zero disables both; blank uses 1.', zh: '续写和空回重试共用，范围 0–8；0 禁止追加请求，留空恢复默认 1。' },
+  },
+  short_response_chars: {
+    type: 'integer', title: { en: 'Short-response threshold', zh: '短回复字符阈值' }, minimum: 1, maximum: 10000, default: 300, examples: [300], unit: 'character',
+    description: { en: 'Used only by the short-reply policy. Counts Unicode characters; blank uses 300.', zh: '仅“长度截断及短回复”策略使用；按 Unicode 字符计数，留空默认 300。' },
+  },
+  overlap_chars: {
+    type: 'integer', title: { en: 'Overlap window', zh: '续写拼接去重窗口' }, minimum: 0, maximum: 256, default: 0, examples: [0], unit: 'character',
+    description: { en: 'Zero disables deduplication. A nonzero window can remove intentional repetition.', zh: '0 关闭去重，范围 0–256 个 Unicode 字符。非零值可能删除有意重复的内容；留空默认 0。' },
+  },
+  nonce: {
+    type: 'string', title: { en: 'Cache experiment nonce', zh: '缓存实验随机标记' }, default: 'off',
+    enum: ['off', 'prefix', 'last_user'],
+    enumTitles: [{ en: 'Off', zh: '关闭' }, { en: 'At prompt prefix', zh: '提示词前缀' }, { en: 'At last user message', zh: '最后一条用户消息' }],
+    description: { en: 'Experimental, not model identity verification. Prefix placement can invalidate normal prompt caching.', zh: '实验功能，不验证或锁定真实模型。前缀标记可能破坏正常提示词缓存并增加费用；默认关闭。' },
+  },
+  system_whitespace: {
+    type: 'boolean', title: { en: 'System whitespace experiment', zh: '系统文本空格扰动' }, default: false,
+    description: { en: 'Change whitespace in one eligible plain system block, not historical user or assistant text.', zh: '仅扰动一个符合条件的纯文本系统块，不改写历史用户或助手内容。实验功能，默认关闭。' },
+  },
+  sampling_jitter: {
+    type: 'number', title: { en: 'Sampling jitter amplitude', zh: '采样参数扰动幅度' }, minimum: 0, maximum: 0.05, default: 0, examples: [0.002],
+    description: { en: 'Amplitude from 0 to 0.05 (for example 0.002). Zero or blank disables it; exact sampling endpoints stay unchanged.', zh: '范围 0–0.05，例如 0.002；0 或留空关闭。保留 temperature=0、top_p=0 等精确边界值。' },
+  },
+  disable_provider_fallbacks: {
+    type: 'boolean', title: { en: 'Disable provider fallbacks', zh: '禁用供应商 fallback' }, default: false,
+    description: { en: 'Set provider.allow_fallbacks=false only for upstreams that support it. Does not disable New API channel retries.', zh: '写入 provider.allow_fallbacks=false，仅适用于支持该字段的上游；不控制 New API 自身渠道重试。默认关闭。' },
+  },
+  thought_repair_marker: {
+    type: 'string', title: { en: 'Exact answer boundary marker', zh: '标签修复的正文分界标记' }, maxLength: 256, default: '', examples: ['<answer>'],
+    description: { en: 'Blank disables repair. Buffered mode only; repair at this exact, unique marker, never guess a blank-line boundary.', zh: '留空关闭；需缓冲模式。填写正文中唯一出现的精确分界标记（最多 256 个字符），不按空行猜测边界。' },
+  },
+  diagnostics: {
+    type: 'boolean', title: { en: 'Response diagnostics', zh: '响应诊断元数据' }, default: false,
+    description: { en: 'Add fc_gateway metadata such as mode and attempt count. Does not log prompts, answers or keys.', zh: '在响应中附加 fc_gateway 模式、调用次数等元数据，不记录提示词、正文或密钥。默认关闭。' },
+  },
 };
 
 export function stabilityConfig(input = {}) {
@@ -22,7 +70,7 @@ export function stabilityConfig(input = {}) {
     const value = input[key] === undefined ? spec.default : input[key];
     const validType = spec.type === 'integer' ? Number.isInteger(value) : typeof value === spec.type;
     if (!validType || (typeof value === 'number' && (!Number.isFinite(value) || value < spec.minimum || value > spec.maximum))
-      || (spec.enum && !spec.enum.includes(value)) || (spec.maxLength && value.length > spec.maxLength)) {
+      || (spec.enum && !spec.enum.includes(value)) || (spec.maxLength && Array.from(value).length > spec.maxLength)) {
       throw new Error(`Invalid ${key}.`);
     }
     config[key] = value;
@@ -131,7 +179,7 @@ export function completionSse(body, includeUsage = false) {
           ...(key === 'content' && choice.logprobs ? { logprobs: choice.logprobs } : {}), finish_reason: null }] }));
       }
     }
-    events.push(frame({ choices: [{ ...choice, delta: {}, message: undefined, logprobs: null }] }));
+    events.push(frame({ choices: [{ ...choice, delta: {}, message: undefined, logprobs: null, finish_reason: choice.finish_reason }] }));
   }
   if (includeUsage && usage != null) events.push(frame({ choices: [], usage }));
   return events.join('') + 'data: [DONE]\n\n';
