@@ -1,0 +1,25 @@
+name: Test
+on:
+  push:
+    branches: [main, 'feat/**']
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm test
+      - run: npm run test:installer
+      - run: npm run build:plugin && git diff --exit-code -- dist/newapi-fc.plugin.js
+      - name: Package reviewed source
+        run: git archive --format=tar HEAD > source.tar
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tested-source
+          path: source.tar
+          retention-days: 7
