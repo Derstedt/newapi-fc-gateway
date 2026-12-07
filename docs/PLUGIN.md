@@ -4,8 +4,8 @@
 
 | 项目 | 本版设置 |
 | --- | --- |
-| 插件 Key / 版本 | `newapi_fc_gateway` / `2.1.1` |
-| 宿主接口 | Provider Plugin API v1，按官方 `v1.0.0-rc.51` 核对 |
+| 插件 Key / 版本 | `newapi_fc_gateway` / `2.2.0` |
+| 宿主接口 | Provider Plugin API v1；新功能需支持 `convertResponse.next`，见稳定性说明 |
 | 直接上传的文件 | `dist/newapi-fc.plugin.js` |
 | 渠道类型 | Task Plugin / 插件，类型 **61** |
 | FC 入口 | `/v1/chat/completions`，JSON 与 SSE |
@@ -14,12 +14,14 @@
 
 插件本身不监听端口。**渠道 Base URL 应填写 New API 在容器内实际监听的地址。** 例如 Docker 映射为 `3001:3000`，插件应填写 `http://127.0.0.1:3000`；只有 New API 进程自己监听 `3001` 时，才填写 `http://127.0.0.1:3001`。
 
+2.2.0 新增可独立设置的 FC、传输、续写、缓存实验及诊断开关。默认保持原行为；完整说明、宿主边界与配置例子见 [STABILITY.md](STABILITY.md)。下文的“一次供应商调用”与“不自动重试”描述均指默认路径，开启缓冲恢复后每次追加请求也会计费。
+
 ## 1. 安装插件
 
 解压源码包，进入项目目录：
 
 ```bash
-unzip newapi-fc-gateway-v2.1.1.zip
+unzip newapi-fc-gateway-v2.2.0.zip
 cd newapi-fc-gateway
 ```
 
@@ -54,9 +56,9 @@ unset NEW_API_ADMIN_TOKEN
 | --- | --- | --- |
 | `install` | `POST /api/plugin/task` | `{"source":"完整JS源码","enabled":true}` |
 | `update` | `PUT /api/plugin/task` | 同上 |
-| 上传后待激活 | `POST /api/plugin/task/newapi_fc_gateway/activate` | 上传结果中的 `{"version":"2.1.1"}` |
+| 上传后待激活 | `POST /api/plugin/task/newapi_fc_gateway/activate` | 上传结果中的 `{"version":"2.2.0"}` |
 | 显式启用总开关 | `PUT /api/option/` | `{"key":"TaskPluginEnabled","value":"true"}` |
-| 删除指定版本 | `DELETE /api/plugin/task/newapi_fc_gateway/versions/2.1.1` | 无 |
+| 删除指定版本 | `DELETE /api/plugin/task/newapi_fc_gateway/versions/2.2.0` | 无 |
 
 当前管理接口使用 Bearer 管理令牌，不需要额外的 `New-Api-User` 请求头。上传、激活和总开关是依次执行的操作；若后续操作失败，已上传的插件版本仍保留，可在后台继续处理。
 
@@ -194,7 +196,7 @@ unset NEW_API_ADMIN_TOKEN
 先停用或解除相关渠道绑定，再删除指定版本：
 
 ```bash
-python3 scripts/manage-plugin.py remove --version 2.1.1
+python3 scripts/manage-plugin.py remove --version 2.2.0
 ```
 
 运行时仍需设置前述管理地址与 Root 管理令牌。脚本只删除指定版本；宿主在删除当前版本后可能激活另一个已保存版本，完整卸载可在后台删除其余版本。
