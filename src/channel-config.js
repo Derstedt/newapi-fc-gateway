@@ -1,5 +1,6 @@
 import { effectiveSettings } from './config-fields.js';
 import { normalizeConfig } from './aliases.js';
+import { inputProperties } from './input-envelope.js';
 import { toolProperties } from './tool-config.js';
 import { stabilityProperties } from './stability.js';
 
@@ -53,7 +54,9 @@ export const channelConfig = {
     ...aliasProperties,
     fc_enabled: stabilityProperties.fc_enabled,
     with_tools: businessToolStrategy,
+    cache_layout: stabilityProperties.cache_layout,
     ...toolProperties,
+    ...inputProperties,
     transport: stabilityProperties.transport,
     max_continuations: stabilityProperties.max_continuations,
     continuation: stabilityProperties.continuation,

@@ -8,8 +8,9 @@ import { meta, convertRequest, convertResponse } from '../src/plugin.js';
 const fields = channelConfig.properties;
 const defaults = Object.fromEntries(Object.entries(fields).map(([key, field]) => [key, field.default]));
 const names = ['enabled', 'publish_aliases', 'models', 'exclude', 'prefix', 'suffix_enabled', 'suffix',
-  'fc_enabled', 'with_tools', 'fc_parameters_mode', 'fc_tool_name', 'fc_tool_description', 'fc_content_key',
+  'fc_enabled', 'with_tools', 'cache_layout', 'fc_parameters_mode', 'fc_tool_name', 'fc_tool_description', 'fc_content_key',
   'fc_content_description', 'fc_parameters', 'fc_prompt_enabled', 'fc_prompt', 'fc_prompt_role', 'fc_prompt_position',
+  'fc_input_mode', 'fc_input_name', 'fc_input_description', 'fc_input_prompt',
   'transport', 'max_continuations', 'continuation', 'retry_empty', 'short_response_chars', 'overlap_chars',
   'continuation_prompt', 'thought_repair_marker', 'nonce', 'system_whitespace', 'sampling_jitter',
   'disable_provider_fallbacks', 'diagnostics'];

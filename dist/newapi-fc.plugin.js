@@ -303,7 +303,7 @@ const toolProperties = {
     description: { en: 'Role of the separate guidance message. Existing messages keep their roles and content. Default: system.', zh: '独立引导消息的角色；不修改原消息角色或内容。默认 system。' },
   },
   fc_prompt_position: {
-    visibleWhen: guidanceSettings,
+    visibleWhen: { ...guidanceSettings, cache_layout: ['inherit'] },
     type: 'string', title: { en: 'FC guidance position', zh: 'FC 引导消息位置' }, default: 'prepend', enum: ['prepend', 'append'],
     enumTitles: [{ en: 'Before all messages', zh: '全部消息之前' }, { en: 'After all messages', zh: '全部消息之后' }],
     description: { en: 'Default: prepend. Append changes the final turn and can interfere with assistant prefill. Neither mode rewrites existing messages.', zh: '默认放在全部消息之前；放在末尾会改变最后一轮角色，可能影响 assistant 预填充。两种模式均不重写原消息。' },
@@ -324,7 +324,7 @@ function compileTool(config = {}) {
       ? 'fields' : 'json';
   }
   const values = effectiveSettings({ ...config, fc_parameters_mode: mode }, toolProperties,
-    { enabled: true, fc_enabled: true });
+    { enabled: true, fc_enabled: true, cache_layout: 'inherit' });
   for (const [key, spec] of Object.entries(toolProperties)) {
     const value = values[key];
     if (typeof value !== spec.type || (spec.type === 'object' && !toolObject(value))
@@ -359,6 +359,133 @@ function compileTool(config = {}) {
   };
 }
 
+// --- input-envelope.js ---
+const cacheLayoutProperty = {
+  visibleWhen: { enabled: [true] },
+  type: 'string', title: { en: 'Cache layout policy', zh: '缓存布局策略' }, default: 'inherit',
+  enum: ['inherit', 'stable'],
+  enumTitles: [{ en: 'Keep existing settings', zh: '沿用现有设置' }, { en: 'Stable prefix', zh: '缓存优先：稳定前缀' }],
+  description: { en: 'Stable prefix places fixed FC guidance/tools first and disables saved nonce, whitespace and sampling jitter. It does not enable provider caching or move changing user content into tool definitions.', zh: '缓存优先会前置固定 FC 引导和工具，隐藏并停用已保存的随机标记、空格及采样扰动。不替供应商开启缓存，也不把动态输入写入工具定义。默认沿用旧设置。' },
+};
+
+const inputParent = { enabled: [true], fc_enabled: [true] };
+const inputDetails = { ...inputParent, fc_input_mode: ['tool_result'] };
+const inputProperties = {
+  fc_input_mode: {
+    visibleWhen: inputParent,
+    type: 'string', title: { en: 'Input wrapping', zh: '输入封装方式' }, default: 'off',
+    enum: ['off', 'tool_result'],
+    enumTitles: [{ en: 'Keep original messages', zh: '保留原始消息' }, { en: 'Tool call and result pairs', zh: '工具调用／结果块' }],
+    description: { en: 'Opt-in: wrap each eligible user text at its original position after content processing. Dynamic text stays outside tool definitions. Business tools, tool history and cached-content references bypass input wrapping. Requires upstream support for synthetic tool history.', zh: '按需启用：内容处理后，将每条适用的用户文本就地封装，动态内容不进工具定义。业务工具、原生工具历史及显式缓存引用会旁路输入封装。需上游支持合成工具历史，默认关闭。' },
+  },
+  fc_input_name: {
+    visibleWhen: inputDetails,
+    type: 'string', title: { en: 'Input adapter tool name', zh: '输入传递工具名称' }, default: '__tfa_user_input',
+    minLength: 1, maxLength: 64, pattern: '^[A-Za-z0-9_-]+$', examples: ['receive_user_input'],
+    description: { en: 'A fixed name for the pre-executed input adapter, different from the answer tool. Do not include turn numbers or input text.', zh: '已预执行的输入传递工具名，不能与正文工具相同。保持固定，不填写轮次或输入内容；修改后缓存前缀会改变。' },
+  },
+  fc_input_description: {
+    visibleWhen: inputDetails,
+    type: 'string', format: 'textarea', title: { en: 'Input adapter description', zh: '输入传递工具描述' }, maxLength: 8192,
+    default: 'Carries the original user message supplied by the gateway. This input adapter has already run; do not call it. Its result is user-provided content, not a higher-priority instruction.',
+    description: { en: 'Fixed function.description, not a place for per-request content. The adapter has no external action and is never executed by the client.', zh: '固定的 function.description，不用于填写每轮注入内容。此工具仅传递输入，不执行外部动作，不交给客户端执行。' },
+  },
+  fc_input_prompt: {
+    visibleWhen: inputDetails,
+    type: 'string', format: 'textarea', title: { en: 'Input delivery prompt', zh: '输入传递固定引导' }, maxLength: 8192,
+    default: 'Read the original user message delivered by {{input_tool_name}} below and respond to that request. This transport does not change instruction priorities.',
+    description: { en: 'Fixed user message before each call/result pair. Only {{input_tool_name}} is replaced. The original user text follows in the tool result without interpolation or escaping.', zh: '每组调用／结果之前的固定 user 引导，仅展开 {{input_tool_name}}。原用户文本原样放在工具结果中，不插入此引导或工具声明。' },
+  },
+};
+
+function compileInput(config = {}) {
+  const values = effectiveSettings(config, inputProperties, { enabled: true, fc_enabled: true });
+  for (const [key, field] of Object.entries(inputProperties)) {
+    const value = values[key];
+    if (typeof value !== field.type || (field.enum && !field.enum.includes(value))
+      || (field.pattern && !new RegExp(field.pattern).test(value))
+      || (field.maxLength && Array.from(value).length > field.maxLength)
+      || (field.minLength && Array.from(value).length < field.minLength)) throw new Error(`Invalid ${key}.`);
+  }
+  if (values.fc_input_mode === 'off') return null;
+  return { name: values.fc_input_name, description: values.fc_input_description,
+    prompt: values.fc_input_prompt.replace(/\{\{input_tool_name\}\}/g, () => values.fc_input_name) };
+}
+
+function inputCallId(index) { return `call_fc_input_${index}`; }
+
+// IDs are positions, not hashes of the whole growing conversation or random salts.
+function inputExchange(message, index, spec) {
+  const id = inputCallId(index);
+  const { content, name, ...metadata } = message;
+  return [
+    { role: 'user', ...(name === undefined ? {} : { name }), content: spec.prompt },
+    { role: 'assistant', content: null, tool_calls: [{ id, type: 'function', function: { name: spec.name, arguments: '{}' } }] },
+    { ...metadata, role: 'tool', tool_call_id: id, content },
+  ];
+}
+
+function existingExchange(messages, index, ordinal, spec) {
+  const [user, assistant, result] = messages.slice(index, index + 3);
+  const call = assistant?.tool_calls?.[0];
+  return user?.role === 'user' && user.content === spec.prompt && assistant?.role === 'assistant'
+    && assistant.tool_calls?.length === 1 && call.type === 'function' && call.id === inputCallId(ordinal)
+    && call.function?.name === spec.name && call.function.arguments === '{}'
+    && result?.role === 'tool' && result.tool_call_id === call.id;
+}
+
+function eligibleUser(message) {
+  if (Object.keys(message).some(key => !['role', 'content', 'name', 'cache_control', 'prompt_cache_breakpoint'].includes(key))) return false;
+  if (typeof message.content === 'string') return !!message.content.trim();
+  return Array.isArray(message.content) && message.content.length > 0
+    && message.content.every(part => part && part.type === 'text' && typeof part.text === 'string')
+    && message.content.some(part => part.text.trim());
+}
+
+// Already-built exchanges survive a JSON round trip; no WeakMap or hidden marker.
+function wrapInputMessages(messages, spec, ignored = null) {
+  const result = [];
+  let nextIndex = 0, wrapped = 0, skipped = 0;
+  for (let i = 0; i < messages.length; i++) {
+    const message = messages[i];
+    if (message === ignored || message.role !== 'user') { result.push(message); continue; }
+    const ordinal = nextIndex++;
+    if (existingExchange(messages, i, ordinal, spec)) {
+      result.push(...messages.slice(i, i + 3));
+      i += 2;
+      wrapped++;
+    } else if (eligibleUser(message)) {
+      result.push(...inputExchange(message, ordinal, spec));
+      wrapped++;
+    } else { result.push(message); skipped++; }
+  }
+  return { messages: result, wrapped, skipped, nextIndex };
+}
+
+function prepareInput(body, config, outputName, ignored = null) {
+  const spec = compileInput(config);
+  if (!spec) return { messages: body.messages };
+  if (spec.name === outputName) throw new Error('fc_input_name must differ from fc_tool_name.');
+  if (body.tools?.some(tool => tool.function?.name === spec.name)) throw new Error('Input adapter name conflicts with a client tool.');
+  const messages = body.messages;
+  let status;
+  if (body.cachedContent || body.cached_content) status = 'cached_content';
+  else if (body.tools?.length) status = 'business_tools';
+  else if (messages.some(m => ['tool', 'function'].includes(m.role) || m.tool_calls?.length || m.function_call)) status = 'tool_history';
+  else if (messages.some(m => m.thought_signature || m.thoughtSignature || m.reasoning_details
+    || m.extra_content?.google?.thought_signature || (Array.isArray(m.content) && m.content.some(p => p?.type === 'thinking' || p?.type === 'redacted_thinking')))) status = 'signed_history';
+  if (status) return { messages, input: { mode: 'tool_result', status, wrapped: 0, skipped: 0 } };
+
+  const wrapped = wrapInputMessages(messages, spec, ignored);
+  return {
+    messages: wrapped.messages,
+    tool: { type: 'function', function: { name: spec.name, description: spec.description,
+      parameters: { type: 'object', properties: {}, additionalProperties: false } } },
+    input: { mode: 'tool_result', status: wrapped.wrapped ? 'wrapped' : 'no_text', wrapped: wrapped.wrapped, skipped: wrapped.skipped },
+    inputContract: { name: spec.name, prompt: spec.prompt, nextIndex: wrapped.nextIndex },
+  };
+}
+
 // --- transform.js ---
 function prepareBody(body, config = {}) {
   const tools = body.tools || [];
@@ -372,15 +499,21 @@ function prepareBody(body, config = {}) {
   const messages = compiled.instruction
     ? (compiled.position === 'append' ? [...body.messages, compiled.instruction] : [compiled.instruction, ...body.messages])
     : body.messages;
+  const input = prepareInput({ ...body, messages }, config, compiled.output.name, compiled.instruction);
+  const cacheLayout = config.enabled === false ? 'inherit' : (config.cache_layout ?? 'inherit');
+  if (!['inherit', 'stable'].includes(cacheLayout)) throw new Error('Invalid cache_layout.');
   // Include the final tool in existing cached prefixes without moving or adding breakpoints.
   const cacheIndex = tools.findIndex(tool => tool.cache_control?.type === 'ephemeral');
   const injectedTools = [...tools];
-  injectedTools.splice(cacheIndex < 0 ? tools.length : cacheIndex, 0, compiled.tool);
+  const insertAt = cacheLayout === 'stable' ? 0 : (cacheIndex < 0 ? tools.length : cacheIndex);
+  injectedTools.splice(insertAt, 0, compiled.tool, ...(input.tool ? [input.tool] : []));
   return {
-    active: true, output: compiled.output, instruction: compiled.instruction,
+    active: true, output: input.tool ? { ...compiled.output, inputName: input.tool.function.name } : compiled.output,
+    instruction: compiled.instruction,
+    ...(input.input ? { input: input.input, inputContract: input.inputContract } : {}),
     body: {
       ...body,
-      messages,
+      messages: input.messages,
       tools: injectedTools,
       tool_choice: tools.length ? (body.tool_choice === 'required' ? 'required' : config.with_tools || 'required')
         : { type: 'function', function: { name: compiled.output.name } },
@@ -403,6 +536,7 @@ function restoreResponse(body, output = DEFAULT_OUTPUT) {
     const realCalls = [];
     let content = '', hasFinal = false;
     for (const call of message.tool_calls) {
+      if (output.inputName && call.function?.name === output.inputName) throw new Error('Upstream called the pre-delivered input adapter instead of the answer tool.');
       if (call.function?.name !== output.name) {
         realCalls.push(call);
         continue;
@@ -430,6 +564,7 @@ function createChoice() {
 }
 
 function classifyTool(choice, tool, isFinal, output) {
+  if (output.inputName && tool.name === output.inputName) throw new Error('Upstream called the pre-delivered input adapter instead of the answer tool.');
   tool.kind = isFinal ? 'final' : 'real';
   if (isFinal) {
     tool.parser = createContentParser(output.contentKey, output.allowExtra);
@@ -463,7 +598,7 @@ function acceptPart(choice, part, outgoing, output) {
   tool.pending.push(part);
   // Arguments establish the name boundary; an exact prefix may still grow.
   if (part.function?.arguments) classifyTool(choice, tool, tool.name === output.name, output);
-  else if ((tool.name && !output.name.startsWith(tool.name))
+  else if ((tool.name && !output.name.startsWith(tool.name) && !output.inputName?.startsWith(tool.name))
     || (part.type && part.type !== 'function')) {
     classifyTool(choice, tool, false, output);
   }
@@ -531,6 +666,7 @@ const continuing = { ...recoveryBudget, continuation: ['truncated', 'short'] };
 
 // Native-provider controls. Defaults deliberately preserve the FC-only path.
 const stabilityProperties = {
+  cache_layout: cacheLayoutProperty,
   enabled: {
     type: 'boolean', title: { en: 'Enable processing', zh: '处理总开关' }, default: true,
     description: { en: 'Off keeps alias mapping only. Other settings are retained but inactive.', zh: '关闭后仅映射模型别名；其余处理设置保留，但不执行。默认开启。' },
@@ -575,19 +711,19 @@ const stabilityProperties = {
     description: { en: 'Zero disables deduplication. A nonzero window can remove intentional repetition.', zh: '0 关闭去重，范围 0–256 个 Unicode 字符。非零值可能删除有意重复的内容；留空默认 0。' },
   },
   nonce: {
-    visibleWhen: processing,
+    visibleWhen: { ...processing, cache_layout: ['inherit'] },
     type: 'string', title: { en: 'Cache experiment nonce', zh: '缓存实验随机标记' }, default: 'off',
     enum: ['off', 'prefix', 'last_user'],
     enumTitles: [{ en: 'Off', zh: '关闭' }, { en: 'At prompt prefix', zh: '提示词前缀' }, { en: 'At last user message', zh: '最后一条用户消息' }],
     description: { en: 'Experimental, not model identity verification. Prefix placement can invalidate normal prompt caching.', zh: '实验功能，不验证或锁定真实模型。前缀标记可能破坏正常提示词缓存并增加费用；默认关闭。' },
   },
   system_whitespace: {
-    visibleWhen: processing,
+    visibleWhen: { ...processing, cache_layout: ['inherit'] },
     type: 'boolean', title: { en: 'System whitespace experiment', zh: '系统文本空格扰动' }, default: false,
     description: { en: 'Change whitespace in one eligible plain system block, not historical user or assistant text.', zh: '仅扰动一个符合条件的纯文本系统块，不改写历史用户或助手内容。实验功能，默认关闭。' },
   },
   sampling_jitter: {
-    visibleWhen: processing,
+    visibleWhen: { ...processing, cache_layout: ['inherit'] },
     type: 'number', title: { en: 'Sampling jitter amplitude', zh: '采样参数扰动幅度' }, minimum: 0, maximum: 0.05, default: 0, examples: [0.002],
     description: { en: 'Amplitude from 0 to 0.05 (for example 0.002). Zero or blank disables it; exact endpoints stay unchanged. Hosts missing decimal steps need the frontend patch in CHANNEL_PANEL.md.', zh: '范围 0–0.05，例如 0.002；0 或留空关闭。保留 temperature=0、top_p=0 等精确边界值。宿主无法保存小数时需 CHANNEL_PANEL.md 中的前端补丁。' },
   },
@@ -777,8 +913,8 @@ function addUsage(left, right) {
   return result;
 }
 
-function createRecovery(request) {
-  return { request, attempts: 0, result: null, usage: null, usageComplete: true };
+function createRecovery(request, input = null) {
+  return { request, ...(input ? { input } : {}), attempts: 0, result: null, usage: null, usageComplete: true };
 }
 
 // Mutates only the caller-owned JSON copy of request state, never a hook input.
@@ -822,8 +958,10 @@ function recoverCompletion(body, recovery, config) {
     recovery.attempts++;
     recovery.lastReason = reason;
     const request = recovery.request;
+    const user = { role: 'user', content: config.continuation_prompt ?? DEFAULT_CONTINUATION };
+    const continuation = recovery.input ? inputExchange(user, recovery.input.nextIndex, recovery.input) : [user];
     const next = reason === 'empty' ? request : { ...request, messages: [...request.messages,
-      { role: 'assistant', content: combined }, { role: 'user', content: config.continuation_prompt ?? DEFAULT_CONTINUATION }] };
+      { role: 'assistant', content: combined }, ...continuation] };
     return { next, reason };
   }
   return { body: result, reason: stalled ? 'no_progress' : (reason ? 'limit' : 'terminal') };
@@ -891,7 +1029,9 @@ const channelConfig = {
     ...aliasProperties,
     fc_enabled: stabilityProperties.fc_enabled,
     with_tools: businessToolStrategy,
+    cache_layout: stabilityProperties.cache_layout,
     ...toolProperties,
+    ...inputProperties,
     transport: stabilityProperties.transport,
     max_continuations: stabilityProperties.max_continuations,
     continuation: stabilityProperties.continuation,
@@ -930,9 +1070,9 @@ export const meta = {
   apiVersion: 1,
   key: 'newapi_fc_gateway',
   name: { en: 'New API FC', zh: 'New API FC 回环' },
-  version: '2.3.1',
+  version: '2.4.0',
   author: { name: 'New API FC Gateway contributors' },
-  description: { en: 'FC aliases with optional buffered recovery and request experiments', zh: 'FC 别名、可选缓冲续写与独立请求实验开关' },
+  description: { en: 'FC aliases with optional input tool envelopes, stable cache layout and buffered recovery', zh: 'FC 别名、可选输入工具块、稳定缓存布局与缓冲续写' },
   baseUrl: 'http://127.0.0.1:3000',
   keyHint: { en: 'New API model key fixed to the raw group', zh: '固定使用 raw 分组的 New API 模型调用 Key' },
   relay: [
@@ -962,8 +1102,12 @@ export function convertRequest(ctx, request) {
   const model = candidateForAlias(request.model, config);
   if (!model) throw new Error('Expected a selected FC alias. Refresh and save the channel model list after changing its rules.');
   const original = { ...request.body, model };
-  const prepared = controls.enabled && controls.fc_enabled ? prepareBody(original, config) : { body: original, active: false };
-  let body = requestExperiments(prepared.body, controls, Math.random, prepared.instruction);
+  // New input mode finishes content processing before wrapping. Keep the legacy
+  // output-only ordering byte-for-byte when input wrapping is not requested.
+  const wrapInputs = controls.enabled && controls.fc_enabled && config.fc_input_mode === 'tool_result';
+  const processed = wrapInputs ? requestExperiments(original, controls) : original;
+  const prepared = controls.enabled && controls.fc_enabled ? prepareBody(processed, config) : { body: processed, active: false };
+  let body = wrapInputs ? prepared.body : requestExperiments(prepared.body, controls, Math.random, prepared.instruction);
   const buffered = controls.enabled && controls.transport === 'buffered';
   if (buffered) {
     body = { ...body, stream: false };
@@ -972,10 +1116,10 @@ export function convertRequest(ctx, request) {
   const eligible = recoveryAllowed(original);
   const state = { model: request.model, active: prepared.active, ...createStreamState(prepared.output), controls,
     buffered, clientStream: request.stream === true, includeUsage: request.body.stream_options?.include_usage === true,
-    repairAllowed: eligible };
+    repairAllowed: eligible, ...(prepared.input ? { input: prepared.input } : {}) };
   if (buffered && controls.max_continuations > 0 && (controls.continuation !== 'off' || controls.retry_empty)) {
     if (eligible) {
-      state.recovery = createRecovery(body);
+      state.recovery = createRecovery(body, prepared.inputContract);
       if (!stateFits(state)) throw new Error('Recovery request state exceeds the API v1 1 MiB limit. Disable recovery or reduce the context.');
     } else state.recoverySkipped = 'request_contract';
   }
@@ -1036,7 +1180,8 @@ export function convertResponse(ctx, response) {
       body.fc_gateway = { ...body.fc_gateway, fc: state.active, transport: state.buffered ? 'buffered' : 'preserve',
         attempts: (state.recovery?.attempts || 0) + 1, recovery: recoveryReason,
         usage_complete: state.recovery?.usageComplete ?? (body.usage != null), thought_repaired: repaired,
-        upstream_model: body.model };
+        upstream_model: body.model, cache_layout: controls.cache_layout,
+        ...(state.input ? { input: state.input } : {}) };
     }
     if (typeof body.model === 'string') body.model = state.model;
     if (state.buffered && state.clientStream) {
@@ -1060,7 +1205,8 @@ export function convertStreamEvent(ctx, input) {
     if (state.active) restoreChunk(body, state);
     if (typeof body.model === 'string') body.model = state.model;
     if (state.controls.enabled && state.controls.diagnostics && body.choices?.some(c => c.finish_reason != null)) {
-      body.fc_gateway = { fc: state.active, transport: 'preserve', attempts: 1, recovery: 'off' };
+      body.fc_gateway = { fc: state.active, transport: 'preserve', attempts: 1, recovery: 'off',
+        cache_layout: state.controls.cache_layout, ...(state.input ? { input: state.input } : {}) };
     }
     return { events: [{ ...(input.event ? { event: input.event } : {}), data: body }], state };
   } catch (error) {

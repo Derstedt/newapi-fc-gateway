@@ -100,3 +100,22 @@ test('built plugin: empty retry, FC off and hard attempt budget remain independe
   assert.equal(upstream.requests[0].body.tools, undefined);
   assert.equal(result.body.fc_gateway.usage_complete, false);
 });
+
+test('built plugin: HTTP recovery reuses input tools, IDs and cached prefix instead of rewrapping the full conversation', async t => {
+  const upstream = await supplier(t, round => ({ body: round === 1 ? final('part😀', 'length') : final(' done.') }));
+  const { result } = await chain(upstream, { transport: 'buffered', continuation: 'truncated', fc_input_mode: 'tool_result',
+    cache_layout: 'stable', nonce: 'prefix', system_whitespace: true, diagnostics: true });
+  assert.equal(upstream.requests.length, 2);
+  const [a, b] = upstream.requests.map(r => r.body);
+  assert.deepEqual(a.tools, b.tools);
+  assert.equal(a.tools.length, 2);
+  assert.deepEqual(a.messages, b.messages.slice(0, a.messages.length));
+  assert.equal(a.messages.at(-1).content, 'Write a story.');
+  assert.equal(b.messages.at(-1).role, 'tool');
+  assert.equal(b.messages.at(-1).tool_call_id, 'call_fc_input_1');
+  assert.equal((JSON.stringify(b.messages).match(/fc-gateway:nonce/g) || []).length, 0);
+  assert.equal(result.body.choices[0].message.content, 'part😀 done.');
+  assert.equal(result.body.fc_gateway.input.wrapped, 1);
+  assert.equal(result.body.fc_gateway.attempts, 2);
+  assert.ok(upstream.requests.every(r => r.authorization === 'Bearer host-only-key'));
+});

@@ -282,3 +282,46 @@ for (const streaming of [false, true]) {
     }
   });
 }
+
+test('HTTP input tool envelope keeps declarations and the historical prefix stable as messages grow', async t => {
+  const env = await setup(t, (req, res) => json(res, req.url === '/v1/models' ? models(['alpha']) : finalResponse('wrapped answer')),
+    { ...defaultConfig, fc_input_mode: 'tool_result', cache_layout: 'stable' });
+  const first = { model: 'alpha-fc', prompt_cache_key: 'tenant/session', messages: [
+    { role: 'system', content: 'Stable context.' }, { role: 'user', content: 'Original user text.' }] };
+  const second = { ...first, messages: [...first.messages, { role: 'assistant', content: 'wrapped answer' },
+    { role: 'user', content: 'New injected context and request.' }] };
+  for (const body of [first, second]) {
+    const response = await post(env.url, body);
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).choices[0].message.content, 'wrapped answer');
+  }
+  const [a, b] = env.calls.filter(c => c.url === '/v1/chat/completions').map(c => JSON.parse(c.body));
+  assert.deepEqual(a.tools, b.tools);
+  assert.deepEqual(a.messages, b.messages.slice(0, a.messages.length));
+  assert.equal(a.prompt_cache_key, 'tenant/session');
+  assert.equal(b.messages.at(-1).role, 'tool');
+  assert.equal(b.messages.at(-1).content, 'New injected context and request.');
+  assert.equal(b.messages.at(-2).tool_calls[0].function.arguments, '{}');
+  assert.ok(env.calls.every(c => c.headers.authorization === 'Bearer client-key'));
+});
+
+test('HTTP input wrapping retains real streamed output decoding and usage', async t => {
+  const env = await setup(t, (req, res) => {
+    if (req.url === '/v1/models') return json(res, models(['alpha']));
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    const frame = data => res.write('data: ' + JSON.stringify(data) + '\n\n');
+    frame({ model: 'alpha', choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'out', type: 'function',
+      function: { name: '__tfa_final_answer', arguments: '{"content":"hello' } }] }, finish_reason: null }] });
+    frame({ model: 'alpha', choices: [{ index: 0, delta: { tool_calls: [{ index: 0, function: { arguments: '😀"}' } }] }, finish_reason: 'tool_calls' }] });
+    frame({ choices: [], usage: { prompt_tokens: 123, completion_tokens: 8, prompt_tokens_details: { cached_tokens: 88 } } });
+    res.end('data: [DONE]\n\n');
+  }, { ...defaultConfig, fc_input_mode: 'tool_result', cache_layout: 'stable' });
+  const response = await post(env.url, { ...chat('alpha-fc'), stream: true });
+  const sse = await response.text();
+  const chunks = sse.split('\n\n').filter(x => x.startsWith('data: {')).map(x => JSON.parse(x.slice(6)));
+  assert.equal(chunks.flatMap(c => c.choices).map(c => c.delta.content || '').join(''), 'hello😀');
+  assert.equal(chunks.at(-1).usage.prompt_tokens_details.cached_tokens, 88);
+  assert.doesNotMatch(sse, /__tfa_user_input|__tfa_final_answer/);
+  const sent = JSON.parse(env.calls.find(c => c.url === '/v1/chat/completions').body);
+  assert.equal(sent.messages.at(-1).role, 'tool');
+});

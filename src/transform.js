@@ -1,5 +1,6 @@
 import { createContentParser, readContent, finishContent } from './content-json.js';
 import { compileTool, DEFAULT_OUTPUT } from './tool-config.js';
+import { prepareInput } from './input-envelope.js';
 
 export function prepareBody(body, config = {}) {
   const tools = body.tools || [];
@@ -13,15 +14,21 @@ export function prepareBody(body, config = {}) {
   const messages = compiled.instruction
     ? (compiled.position === 'append' ? [...body.messages, compiled.instruction] : [compiled.instruction, ...body.messages])
     : body.messages;
+  const input = prepareInput({ ...body, messages }, config, compiled.output.name, compiled.instruction);
+  const cacheLayout = config.enabled === false ? 'inherit' : (config.cache_layout ?? 'inherit');
+  if (!['inherit', 'stable'].includes(cacheLayout)) throw new Error('Invalid cache_layout.');
   // Include the final tool in existing cached prefixes without moving or adding breakpoints.
   const cacheIndex = tools.findIndex(tool => tool.cache_control?.type === 'ephemeral');
   const injectedTools = [...tools];
-  injectedTools.splice(cacheIndex < 0 ? tools.length : cacheIndex, 0, compiled.tool);
+  const insertAt = cacheLayout === 'stable' ? 0 : (cacheIndex < 0 ? tools.length : cacheIndex);
+  injectedTools.splice(insertAt, 0, compiled.tool, ...(input.tool ? [input.tool] : []));
   return {
-    active: true, output: compiled.output, instruction: compiled.instruction,
+    active: true, output: input.tool ? { ...compiled.output, inputName: input.tool.function.name } : compiled.output,
+    instruction: compiled.instruction,
+    ...(input.input ? { input: input.input, inputContract: input.inputContract } : {}),
     body: {
       ...body,
-      messages,
+      messages: input.messages,
       tools: injectedTools,
       tool_choice: tools.length ? (body.tool_choice === 'required' ? 'required' : config.with_tools || 'required')
         : { type: 'function', function: { name: compiled.output.name } },
@@ -44,6 +51,7 @@ export function restoreResponse(body, output = DEFAULT_OUTPUT) {
     const realCalls = [];
     let content = '', hasFinal = false;
     for (const call of message.tool_calls) {
+      if (output.inputName && call.function?.name === output.inputName) throw new Error('Upstream called the pre-delivered input adapter instead of the answer tool.');
       if (call.function?.name !== output.name) {
         realCalls.push(call);
         continue;
@@ -71,6 +79,7 @@ function createChoice() {
 }
 
 function classifyTool(choice, tool, isFinal, output) {
+  if (output.inputName && tool.name === output.inputName) throw new Error('Upstream called the pre-delivered input adapter instead of the answer tool.');
   tool.kind = isFinal ? 'final' : 'real';
   if (isFinal) {
     tool.parser = createContentParser(output.contentKey, output.allowExtra);
@@ -104,7 +113,7 @@ function acceptPart(choice, part, outgoing, output) {
   tool.pending.push(part);
   // Arguments establish the name boundary; an exact prefix may still grow.
   if (part.function?.arguments) classifyTool(choice, tool, tool.name === output.name, output);
-  else if ((tool.name && !output.name.startsWith(tool.name))
+  else if ((tool.name && !output.name.startsWith(tool.name) && !output.inputName?.startsWith(tool.name))
     || (part.type && part.type !== 'function')) {
     classifyTool(choice, tool, false, output);
   }

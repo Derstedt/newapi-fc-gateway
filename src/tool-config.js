@@ -67,7 +67,7 @@ export const toolProperties = {
     description: { en: 'Role of the separate guidance message. Existing messages keep their roles and content. Default: system.', zh: '独立引导消息的角色；不修改原消息角色或内容。默认 system。' },
   },
   fc_prompt_position: {
-    visibleWhen: guidanceSettings,
+    visibleWhen: { ...guidanceSettings, cache_layout: ['inherit'] },
     type: 'string', title: { en: 'FC guidance position', zh: 'FC 引导消息位置' }, default: 'prepend', enum: ['prepend', 'append'],
     enumTitles: [{ en: 'Before all messages', zh: '全部消息之前' }, { en: 'After all messages', zh: '全部消息之后' }],
     description: { en: 'Default: prepend. Append changes the final turn and can interfere with assistant prefill. Neither mode rewrites existing messages.', zh: '默认放在全部消息之前；放在末尾会改变最后一轮角色，可能影响 assistant 预填充。两种模式均不重写原消息。' },
@@ -88,7 +88,7 @@ export function compileTool(config = {}) {
       ? 'fields' : 'json';
   }
   const values = effectiveSettings({ ...config, fc_parameters_mode: mode }, toolProperties,
-    { enabled: true, fc_enabled: true });
+    { enabled: true, fc_enabled: true, cache_layout: 'inherit' });
   for (const [key, spec] of Object.entries(toolProperties)) {
     const value = values[key];
     if (typeof value !== spec.type || (spec.type === 'object' && !toolObject(value))
