@@ -8,7 +8,7 @@ export const meta = {
   apiVersion: 1,
   key: 'newapi_fc_gateway',
   name: { en: 'New API FC', zh: 'New API FC 回环' },
-  version: '2.3.0',
+  version: '2.3.1',
   author: { name: 'New API FC Gateway contributors' },
   description: { en: 'FC aliases with optional buffered recovery and request experiments', zh: 'FC 别名、可选缓冲续写与独立请求实验开关' },
   baseUrl: 'http://127.0.0.1:3000',

@@ -32,10 +32,18 @@ const recoverConfig = { transport: 'buffered', fc_enabled: false, continuation: 
 for (const [key, value] of [['enabled', 'false'], ['fc_enabled', null], ['nonce', 'all'], ['transport', 'auto'],
   ['max_continuations', -1], ['max_continuations', 1.5], ['max_continuations', 9], ['overlap_chars', 257],
   ['sampling_jitter', NaN], ['sampling_jitter', 0.06], ['short_response_chars', 0], ['thought_repair_marker', 'x'.repeat(257)]]) {
-  test(`rejects invalid option ${key}=${value}`, () => assert.throws(() => cfg({ [key]: value }), new RegExp(key)));
+  test(`rejects invalid option ${key}=${value}`, () => assert.throws(() => cfg({ transport: 'buffered', continuation: 'short', [key]: value }), new RegExp(key)));
 }
 for (const option of [{ continuation: 'truncated' }, { retry_empty: true }, { thought_repair_marker: 'BODY' }]) {
-  test(`rejects preserve/whole-response combination ${JSON.stringify(option)}`, () => assert.throws(() => cfg(option), /buffered/));
+  test(`ignores preserve/whole-response combination ${JSON.stringify(option)} without changing saved config`, () => {
+    const saved = freeze(clone(option));
+    const controls = cfg(saved);
+    assert.equal(controls.transport, 'preserve');
+    assert.equal(controls.continuation, 'off');
+    assert.equal(controls.retry_empty, false);
+    assert.equal(controls.thought_repair_marker, '');
+    assert.deepEqual(saved, option);
+  });
 }
 test('master off leaves messages, tools, sampling and client transport untouched', () => {
   const original = input({ stream: true, temperature: 0, top_p: 0 });

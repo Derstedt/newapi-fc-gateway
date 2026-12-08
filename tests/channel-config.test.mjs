@@ -8,11 +8,11 @@ import { meta, convertRequest, convertResponse } from '../src/plugin.js';
 const fields = channelConfig.properties;
 const defaults = Object.fromEntries(Object.entries(fields).map(([key, field]) => [key, field.default]));
 const names = ['enabled', 'publish_aliases', 'models', 'exclude', 'prefix', 'suffix_enabled', 'suffix',
-  'fc_enabled', 'transport', 'continuation', 'retry_empty', 'max_continuations', 'short_response_chars',
-  'overlap_chars', 'nonce', 'system_whitespace', 'sampling_jitter', 'disable_provider_fallbacks',
-  'thought_repair_marker', 'continuation_prompt', 'diagnostics', 'fc_tool_name', 'fc_tool_description',
-  'fc_content_key', 'fc_content_description', 'fc_parameters', 'fc_prompt_enabled', 'fc_prompt', 'fc_prompt_role',
-  'fc_prompt_position', 'with_tools'];
+  'fc_enabled', 'with_tools', 'fc_parameters_mode', 'fc_tool_name', 'fc_tool_description', 'fc_content_key',
+  'fc_content_description', 'fc_parameters', 'fc_prompt_enabled', 'fc_prompt', 'fc_prompt_role', 'fc_prompt_position',
+  'transport', 'max_continuations', 'continuation', 'retry_empty', 'short_response_chars', 'overlap_chars',
+  'continuation_prompt', 'thought_repair_marker', 'nonce', 'system_whitespace', 'sampling_jitter',
+  'disable_provider_fallbacks', 'diagnostics'];
 const request = model => ({ model, stream: true,
   body: { model, stream: true, messages: [{ role: 'user', content: 'hello' }], temperature: 0, top_p: 0 } });
 const catalog = config => convertResponse({ path: '/v1/models', config, state: null }, {
@@ -44,11 +44,15 @@ for (const key of names) {
       assert.ok(field.minimum <= field.default && field.default <= field.maximum);
       assert.ok(field.examples.length);
     }
-    // Do not invent a custom UI framework or hide active incompatible settings.
-    assert.equal(field.visibleWhen, undefined);
+    // Only supported native display predicates; every reference names a real scalar field.
+    for (const [parent, allowed] of Object.entries(field.visibleWhen || {})) {
+      assert.ok(fields[parent]);
+      assert.ok(Array.isArray(allowed) && allowed.length > 0);
+      assert.ok(allowed.every(value => ['string', 'number', 'boolean'].includes(typeof value)));
+    }
     for (const name of Object.keys(field)) {
       assert.ok(['type', 'title', 'description', 'default', 'enum', 'enumTitles', 'minimum', 'maximum',
-        'minLength', 'maxLength', 'pattern', 'format', 'examples', 'unit', 'items'].includes(name), `${key}.${name}`);
+        'minLength', 'maxLength', 'pattern', 'format', 'examples', 'unit', 'items', 'visibleWhen'].includes(name), `${key}.${name}`);
     }
   });
 }
