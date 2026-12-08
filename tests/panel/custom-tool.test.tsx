@@ -21,6 +21,7 @@ const full = {
     text: { type: 'string', description: 'Full answer' } }, required: ['text', 'style'], additionalProperties: false },
   fc_prompt_enabled: true, fc_prompt: 'Use {{tool_name}}. Put the complete answer in {{content_key}}.\nDo not omit examples.',
   fc_prompt_role: 'user', fc_prompt_position: 'append', continuation_prompt: 'Continue without repeating; keep the same format.',
+  fc_parameters_mode: 'json',
 }
 let form: ReturnType<typeof useForm<ChannelFormValues>>
 function parsed() {
@@ -61,15 +62,16 @@ async function edit(user: ReturnType<typeof userEvent.setup>, key: string, value
   }
 }
 function begin(config: Record<string, unknown>) {
-  const body = { model: 'alpha-fc', stream: true, messages: [{ role: 'user', content: 'Explain clearly.' }] }
-  return convertRequest({ config }, { body, model: body.model, stream: true })
+  const body = { model: 'alpha-fc', stream: false, messages: [{ role: 'user', content: 'Explain clearly.' }] }
+  return convertRequest({ config }, { body, model: body.model, stream: false })
 }
 afterEach(cleanup)
 
 for (const [key, value] of Object.entries(full)) {
   test(`custom tool control ${key} is editable and reopens with its saved value`, async () => {
     const user = userEvent.setup()
-    render(<Harness />)
+    render(<Harness config={{ transport: 'buffered', continuation: 'truncated',
+      fc_parameters_mode: key === 'fc_parameters' ? 'json' : 'fields' }} />)
     expect(control(key)).not.toBeDisabled()
     await edit(user, key, value)
     // A default-true switch may need no edit and therefore no draft yet.
@@ -88,8 +90,11 @@ for (const [key, value] of Object.entries(full)) {
 
 test('edit all tool settings, native submit, host persistence, reopen and execute the saved contract', async () => {
   const user = userEvent.setup(), onSave = vi.fn()
-  render(<Harness onSave={onSave} />)
-  for (const [key, value] of Object.entries(full)) await edit(user, key, value)
+  render(<Harness onSave={onSave} config={{ transport: 'buffered', continuation: 'truncated', fc_parameters_mode: 'fields' }} />)
+  for (const [key, value] of Object.entries(full)) {
+    if (key === 'fc_parameters') await edit(user, 'fc_parameters_mode', 'json')
+    await edit(user, key, value)
+  }
   await user.click(screen.getByRole('button', { name: 'Save custom channel' }))
   await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1))
   const values = onSave.mock.calls[0][0] as ChannelFormValues
@@ -131,15 +136,18 @@ test('turn guidance off, save and reopen without losing the saved prompt or disa
   expect(begin(saved).state.active).toBe(true)
 })
 
-test('clearing the custom schema restores generation; invalid JSON is a visible editor error', async () => {
+test('empty JSON requires an explicit mode switch; invalid JSON is a visible editor error', async () => {
   const user = userEvent.setup()
   render(<Harness config={full} />)
   await user.clear(control('fc_parameters'))
   expect(parsed().errors).toEqual({})
   expect(parsed().config.fc_parameters).toBeUndefined()
+  expect(() => begin(parsed().config)).toThrow(/top-level string/)
+  await edit(user, 'fc_parameters_mode', 'fields')
   expect(begin(parsed().config).body.tools.at(-1).function.parameters.properties).toEqual({
     text: { type: 'string', description: full.fc_content_description },
   })
+  await edit(user, 'fc_parameters_mode', 'json')
   await user.click(control('fc_parameters'))
   await user.paste('{"type":')
   expect(parsed().errors.fc_parameters).toBeDefined()

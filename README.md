@@ -6,7 +6,7 @@
 
 **无需增加 Docker 容器或监听服务。** 上传 [dist/newapi-fc.plugin.js](dist/newapi-fc.plugin.js)，在 New API 中创建一个 FC 插件渠道，回环调用本实例的原有模型。客户端继续使用原 New API 地址。
 
-版本 **2.3.0**；插件标识 `newapi_fc_gateway`。沿用 Provider Plugin API v1，新增缓冲续写依赖宿主的 `convertResponse.next` 支持；接口核查与限制见 [稳定性开关说明](docs/STABILITY.md)。
+版本 **2.3.1**；插件标识 `newapi_fc_gateway`。沿用 Provider Plugin API v1，新增缓冲续写依赖宿主的 `convertResponse.next` 支持；接口核查与限制见 [稳定性开关说明](docs/STABILITY.md)。
 
 ### 快速接入
 
@@ -58,6 +58,14 @@
 没有业务工具时指定正文工具；有业务工具时默认要求选择工具，模型可先调用业务工具，再在后续轮次交付正文。`with_tools: "auto"` 允许模型自行选择，客户端明确的 `tool_choice: "required"` 仍保留。`none`、指定工具、旧版 function 接口、结构化或非文本输出按原约定旁路正文注入，响应中的模型别名仍会还原。
 
 FC 转换用于 `/v1/chat/completions` 的 JSON/SSE，所选原模型及渠道需要支持此接口的 function tools。用量、推理字段、拒绝字段和截断原因保留；默认不自动重试或续写。2.2.0 可单独关闭 FC、选择缓冲传输、开启有限续写/空回重试，或进行默认关闭的请求指纹实验；不承诺降低拒绝率或阻止模型替换。
+
+## 模式联动（2.3.1）
+
+插件设置按当前选择显示。实时模式隐藏并忽略已保存的恢复/修复设置，不再因这些旧值报 `require transport=buffered`；关闭 FC 或引导也会隐藏并停用子设置。切换模式保留填写值，重新开启时恢复。
+
+“工具参数填写方式”选择 **普通填写** 或 **完整参数 JSON**，只显示所选编辑器。工具名称、用途描述和正文提取键是公共设置。旧渠道默认“沿用已保存参数（升级兼容）”，保持原 Schema/参数不变，选择一种方式后再编辑。JSON 模式不再以空 `{}` 回退到隐藏的普通描述。
+
+详细规则和升级说明见 [联动面板](docs/DEPENDENT_UI.md)。新增联动只使用宿主已有的 `visibleWhen`，不要求安装新的宿主补丁；原小数输入的宿主兼容说明仍适用。
 
 ## 提示词缓存
 
