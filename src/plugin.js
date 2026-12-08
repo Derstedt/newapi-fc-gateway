@@ -8,9 +8,9 @@ export const meta = {
   apiVersion: 1,
   key: 'newapi_fc_gateway',
   name: { en: 'New API FC', zh: 'New API FC 回环' },
-  version: '2.3.1',
+  version: '2.4.0',
   author: { name: 'New API FC Gateway contributors' },
-  description: { en: 'FC aliases with optional buffered recovery and request experiments', zh: 'FC 别名、可选缓冲续写与独立请求实验开关' },
+  description: { en: 'FC aliases with optional input tool envelopes, stable cache layout and buffered recovery', zh: 'FC 别名、可选输入工具块、稳定缓存布局与缓冲续写' },
   baseUrl: 'http://127.0.0.1:3000',
   keyHint: { en: 'New API model key fixed to the raw group', zh: '固定使用 raw 分组的 New API 模型调用 Key' },
   relay: [
@@ -40,8 +40,12 @@ export function convertRequest(ctx, request) {
   const model = candidateForAlias(request.model, config);
   if (!model) throw new Error('Expected a selected FC alias. Refresh and save the channel model list after changing its rules.');
   const original = { ...request.body, model };
-  const prepared = controls.enabled && controls.fc_enabled ? prepareBody(original, config) : { body: original, active: false };
-  let body = requestExperiments(prepared.body, controls, Math.random, prepared.instruction);
+  // New input mode finishes content processing before wrapping. Keep the legacy
+  // output-only ordering byte-for-byte when input wrapping is not requested.
+  const wrapInputs = controls.enabled && controls.fc_enabled && config.fc_input_mode === 'tool_result';
+  const processed = wrapInputs ? requestExperiments(original, controls) : original;
+  const prepared = controls.enabled && controls.fc_enabled ? prepareBody(processed, config) : { body: processed, active: false };
+  let body = wrapInputs ? prepared.body : requestExperiments(prepared.body, controls, Math.random, prepared.instruction);
   const buffered = controls.enabled && controls.transport === 'buffered';
   if (buffered) {
     body = { ...body, stream: false };
@@ -50,10 +54,10 @@ export function convertRequest(ctx, request) {
   const eligible = recoveryAllowed(original);
   const state = { model: request.model, active: prepared.active, ...createStreamState(prepared.output), controls,
     buffered, clientStream: request.stream === true, includeUsage: request.body.stream_options?.include_usage === true,
-    repairAllowed: eligible };
+    repairAllowed: eligible, ...(prepared.input ? { input: prepared.input } : {}) };
   if (buffered && controls.max_continuations > 0 && (controls.continuation !== 'off' || controls.retry_empty)) {
     if (eligible) {
-      state.recovery = createRecovery(body);
+      state.recovery = createRecovery(body, prepared.inputContract);
       if (!stateFits(state)) throw new Error('Recovery request state exceeds the API v1 1 MiB limit. Disable recovery or reduce the context.');
     } else state.recoverySkipped = 'request_contract';
   }
@@ -114,7 +118,8 @@ export function convertResponse(ctx, response) {
       body.fc_gateway = { ...body.fc_gateway, fc: state.active, transport: state.buffered ? 'buffered' : 'preserve',
         attempts: (state.recovery?.attempts || 0) + 1, recovery: recoveryReason,
         usage_complete: state.recovery?.usageComplete ?? (body.usage != null), thought_repaired: repaired,
-        upstream_model: body.model };
+        upstream_model: body.model, cache_layout: controls.cache_layout,
+        ...(state.input ? { input: state.input } : {}) };
     }
     if (typeof body.model === 'string') body.model = state.model;
     if (state.buffered && state.clientStream) {
@@ -138,7 +143,8 @@ export function convertStreamEvent(ctx, input) {
     if (state.active) restoreChunk(body, state);
     if (typeof body.model === 'string') body.model = state.model;
     if (state.controls.enabled && state.controls.diagnostics && body.choices?.some(c => c.finish_reason != null)) {
-      body.fc_gateway = { fc: state.active, transport: 'preserve', attempts: 1, recovery: 'off' };
+      body.fc_gateway = { fc: state.active, transport: 'preserve', attempts: 1, recovery: 'off',
+        cache_layout: state.controls.cache_layout, ...(state.input ? { input: state.input } : {}) };
     }
     return { events: [{ ...(input.event ? { event: input.event } : {}), data: body }], state };
   } catch (error) {

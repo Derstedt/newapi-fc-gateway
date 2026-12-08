@@ -1,4 +1,5 @@
 import { effectiveSettings } from './config-fields.js';
+import { cacheLayoutProperty } from './input-envelope.js';
 import { DEFAULT_CONTINUATION } from './tool-config.js';
 
 const processing = { enabled: [true] };
@@ -8,6 +9,7 @@ const continuing = { ...recoveryBudget, continuation: ['truncated', 'short'] };
 
 // Native-provider controls. Defaults deliberately preserve the FC-only path.
 export const stabilityProperties = {
+  cache_layout: cacheLayoutProperty,
   enabled: {
     type: 'boolean', title: { en: 'Enable processing', zh: '处理总开关' }, default: true,
     description: { en: 'Off keeps alias mapping only. Other settings are retained but inactive.', zh: '关闭后仅映射模型别名；其余处理设置保留，但不执行。默认开启。' },
@@ -52,19 +54,19 @@ export const stabilityProperties = {
     description: { en: 'Zero disables deduplication. A nonzero window can remove intentional repetition.', zh: '0 关闭去重，范围 0–256 个 Unicode 字符。非零值可能删除有意重复的内容；留空默认 0。' },
   },
   nonce: {
-    visibleWhen: processing,
+    visibleWhen: { ...processing, cache_layout: ['inherit'] },
     type: 'string', title: { en: 'Cache experiment nonce', zh: '缓存实验随机标记' }, default: 'off',
     enum: ['off', 'prefix', 'last_user'],
     enumTitles: [{ en: 'Off', zh: '关闭' }, { en: 'At prompt prefix', zh: '提示词前缀' }, { en: 'At last user message', zh: '最后一条用户消息' }],
     description: { en: 'Experimental, not model identity verification. Prefix placement can invalidate normal prompt caching.', zh: '实验功能，不验证或锁定真实模型。前缀标记可能破坏正常提示词缓存并增加费用；默认关闭。' },
   },
   system_whitespace: {
-    visibleWhen: processing,
+    visibleWhen: { ...processing, cache_layout: ['inherit'] },
     type: 'boolean', title: { en: 'System whitespace experiment', zh: '系统文本空格扰动' }, default: false,
     description: { en: 'Change whitespace in one eligible plain system block, not historical user or assistant text.', zh: '仅扰动一个符合条件的纯文本系统块，不改写历史用户或助手内容。实验功能，默认关闭。' },
   },
   sampling_jitter: {
-    visibleWhen: processing,
+    visibleWhen: { ...processing, cache_layout: ['inherit'] },
     type: 'number', title: { en: 'Sampling jitter amplitude', zh: '采样参数扰动幅度' }, minimum: 0, maximum: 0.05, default: 0, examples: [0.002],
     description: { en: 'Amplitude from 0 to 0.05 (for example 0.002). Zero or blank disables it; exact endpoints stay unchanged. Hosts missing decimal steps need the frontend patch in CHANNEL_PANEL.md.', zh: '范围 0–0.05，例如 0.002；0 或留空关闭。保留 temperature=0、top_p=0 等精确边界值。宿主无法保存小数时需 CHANNEL_PANEL.md 中的前端补丁。' },
   },

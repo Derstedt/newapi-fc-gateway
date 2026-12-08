@@ -1,3 +1,4 @@
+import { inputExchange } from './input-envelope.js';
 import { DEFAULT_CONTINUATION } from './tool-config.js';
 const TEXT_TOOL = /<<<\s*\[\s*TOOL_(?:REQUEST|RESULT)\s*\]/i;
 
@@ -45,8 +46,8 @@ function addUsage(left, right) {
   return result;
 }
 
-export function createRecovery(request) {
-  return { request, attempts: 0, result: null, usage: null, usageComplete: true };
+export function createRecovery(request, input = null) {
+  return { request, ...(input ? { input } : {}), attempts: 0, result: null, usage: null, usageComplete: true };
 }
 
 // Mutates only the caller-owned JSON copy of request state, never a hook input.
@@ -90,8 +91,10 @@ export function recoverCompletion(body, recovery, config) {
     recovery.attempts++;
     recovery.lastReason = reason;
     const request = recovery.request;
+    const user = { role: 'user', content: config.continuation_prompt ?? DEFAULT_CONTINUATION };
+    const continuation = recovery.input ? inputExchange(user, recovery.input.nextIndex, recovery.input) : [user];
     const next = reason === 'empty' ? request : { ...request, messages: [...request.messages,
-      { role: 'assistant', content: combined }, { role: 'user', content: config.continuation_prompt ?? DEFAULT_CONTINUATION }] };
+      { role: 'assistant', content: combined }, ...continuation] };
     return { next, reason };
   }
   return { body: result, reason: stalled ? 'no_progress' : (reason ? 'limit' : 'terminal') };

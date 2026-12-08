@@ -27,7 +27,7 @@ const toolCall = args => ({ id: 'final', type: 'function', function: { name: '__
 test('standalone plugin builds without imports and converts models with null state', () => {
   const plugin = loadPlugin();
   assert.equal(plugin.meta.key, 'newapi_fc_gateway');
-  assert.equal(plugin.meta.version, '2.3.1');
+  assert.equal(plugin.meta.version, '2.4.0');
   const result = plugin.convertResponse({ ...context(), path: '/v1/models', state: null }, {
     status: 200, headers: {}, body: JSON.stringify({ object: 'list', data: [{ id: 'alpha' }, { id: 'beta' }] }),
   });
