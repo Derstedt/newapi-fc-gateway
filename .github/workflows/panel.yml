@@ -1,7 +1,7 @@
 name: Channel panel
 on:
   push:
-    branches: [main, 'feat/**']
+    branches: [main, 'feat/**', 'fix/**']
   pull_request:
 permissions:
   contents: read
@@ -33,20 +33,21 @@ jobs:
           cp plugin/tests/panel/channel-panel.test.tsx "$target/fc-gateway-panel.test.tsx"
           cp plugin/tests/panel/channel-submit.test.tsx "$target/fc-gateway-submit.test.tsx"
           cp plugin/tests/panel/custom-tool.test.tsx "$target/fc-gateway-custom-tool.test.tsx"
+          cp plugin/tests/panel/dependent-ui.test.tsx "$target/fc-gateway-dependent-ui.test.tsx"
           cp plugin/dist/newapi-fc.plugin.js "$target/fc-gateway.plugin.js"
       - name: Install host test dependencies
         working-directory: host/web
         run: bun install --frozen-lockfile
       - name: Verify unmodified host controls and known decimal regression
         working-directory: host/web
-        run: bun run test src/features/channels/components/__tests__/fc-gateway-panel.test.tsx src/features/channels/components/__tests__/fc-gateway-submit.test.tsx src/features/channels/components/__tests__/fc-gateway-custom-tool.test.tsx
+        run: bun run test src/features/channels/components/__tests__/fc-gateway-panel.test.tsx src/features/channels/components/__tests__/fc-gateway-submit.test.tsx src/features/channels/components/__tests__/fc-gateway-custom-tool.test.tsx src/features/channels/components/__tests__/fc-gateway-dependent-ui.test.tsx
       - name: Apply the explicit host frontend patch
         run: git -C host apply ../plugin/patches/new-api-decimal-input.patch
       - name: Verify patched native submit and persistence
         working-directory: host/web
         env:
           FC_PANEL_PATCHED: '1'
-        run: bun run test src/features/channels/components/__tests__/fc-gateway-panel.test.tsx src/features/channels/components/__tests__/fc-gateway-submit.test.tsx src/features/channels/components/__tests__/fc-gateway-custom-tool.test.tsx
+        run: bun run test src/features/channels/components/__tests__/fc-gateway-panel.test.tsx src/features/channels/components/__tests__/fc-gateway-submit.test.tsx src/features/channels/components/__tests__/fc-gateway-custom-tool.test.tsx src/features/channels/components/__tests__/fc-gateway-dependent-ui.test.tsx
       - name: Collect pinned panel sources for review
         if: always()
         run: |
