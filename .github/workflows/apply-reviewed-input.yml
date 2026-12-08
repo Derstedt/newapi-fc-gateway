@@ -16,9 +16,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Verify and apply the locally reviewed patch
+      - name: Verify and apply the locally reviewed source patch
         run: |
-          test "$(git rev-parse HEAD^)" = "9d8d19be05b7731b43ae3d5553ccf6f0bd1822f8"
+          test "$(git rev-parse HEAD^)" = "3200e566bb9690f579993d5b8913f19be5adc038"
           python3 - <<'PY'
           import gzip, hashlib
           from pathlib import Path
@@ -26,16 +26,16 @@ jobs:
           assert hashlib.sha256(data).hexdigest() == '1a70347b335e1c53efd1042064c9d1e0b83891365ec116d14b7db7db5102dee5'
           Path('/tmp/reviewed-input.patch').write_bytes(data)
           PY
-          git apply --check /tmp/reviewed-input.patch
-          git apply /tmp/reviewed-input.patch
+          git apply --check --exclude=.github/workflows/panel.yml /tmp/reviewed-input.patch
+          git apply --exclude=.github/workflows/panel.yml /tmp/reviewed-input.patch
           npm run build:plugin
           npm test
           npm run test:installer
           git diff --check
-      - name: Commit only tested source and remove temporary importer
+      - name: Commit only tested source
         run: |
-          git rm .reviewed-input-*.gz .github/workflows/apply-reviewed-input.yml
-          git add src tests docs scripts README.md package.json dist .github/workflows/panel.yml
+          git rm .reviewed-input-*.gz
+          git add src tests docs scripts README.md package.json dist
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git commit -m 'feat: cache-stable input tool envelopes and native panel controls'
